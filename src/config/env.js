@@ -28,4 +28,11 @@ export const env = {
   adminSeedName: (process.env.ADMIN_SEED_NAME || "GreenBasket Admin").trim(),
   adminSeedEmail: (process.env.ADMIN_SEED_EMAIL || "").trim().toLowerCase(),
   adminSeedPassword: process.env.ADMIN_SEED_PASSWORD || "",
+  cloudinaryCloudName: (process.env.CLOUDINARY_CLOUD_NAME || "").trim(),
+  cloudinaryApiKey: (process.env.CLOUDINARY_API_KEY || "").trim(),
+  cloudinaryApiSecret: (process.env.CLOUDINARY_API_SECRET || "").trim(),
+  cloudinaryFolder: (
+    process.env.CLOUDINARY_FOLDER || "greenbasket/products"
+  ).trim(),
+  lowStockThreshold: parsePort(process.env.LOW_STOCK_THRESHOLD, 10),
 };
