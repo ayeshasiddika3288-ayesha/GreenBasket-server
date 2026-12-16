@@ -52,7 +52,7 @@ export const env = {
   sslcommerzCancelUrl: (process.env.SSLCOMMERZ_CANCEL_URL || "").trim(),
   sslcommerzIpnUrl: (process.env.SSLCOMMERZ_IPN_URL || "").trim(),
   geminiApiKey: (process.env.GEMINI_API_KEY || "").trim(),
-  geminiModel: (process.env.GEMINI_MODEL || "gemini-2.5-flash").trim(),
+  geminiModel: (process.env.GEMINI_MODEL || "gemini-3.8-flash").trim(),
   geminiMaxOutputTokens: parsePort(process.env.GEMINI_MAX_OUTPUT_TOKENS, 1024),
   geminiTemperature: (() => {
     const val = Number(process.env.GEMINI_TEMPERATURE);

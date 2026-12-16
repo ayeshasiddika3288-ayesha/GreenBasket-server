@@ -4,7 +4,7 @@ import { ApiError } from "../utils/ApiError.js";
 
 export const isGeminiConfigured = () => Boolean(env.geminiApiKey);
 
-const ASSISTANT_RESPONSE_SCHEMA = {
+export const ASSISTANT_RESPONSE_SCHEMA = {
   type: Type.OBJECT,
   properties: {
     reply: {
@@ -91,8 +91,8 @@ const mapProviderError = (error) => {
 };
 
 export const geminiGateway = {
-  async generateGroceryAdvice({ systemInstruction, contents }) {
-    const client = getGeminiClient();
+  async generateGroceryAdvice({ systemInstruction, contents, client: clientOverride }) {
+    const client = clientOverride || getGeminiClient();
     const controller = new AbortController();
     let timeoutHandle = null;
 

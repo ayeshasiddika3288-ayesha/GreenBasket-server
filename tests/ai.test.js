@@ -13,7 +13,10 @@ import {
   askGroceryAssistant,
   loadTrustedCatalogContext,
 } from "../src/services/ai.service.js";
-import { geminiGateway } from "../src/services/gemini.service.js";
+import {
+  ASSISTANT_RESPONSE_SCHEMA,
+  geminiGateway,
+} from "../src/services/gemini.service.js";
 import { signAccessToken } from "../src/utils/jwt.js";
 import { groceryAssistantRequestSchema } from "../src/validators/ai.validator.js";
 
@@ -407,6 +410,44 @@ describe("GreenBasket Step 8 — Gemini AI Grocery Shopping Assistant", () => {
             }),
           { statusCode: 503 }
         );
+
+        // Verify updated default model and structured JSON output schema compatibility
+        if (!process.env.GEMINI_MODEL) {
+          assert.equal(env.geminiModel, "gemini-3.8-flash");
+        }
+        assert.deepEqual(ASSISTANT_RESPONSE_SCHEMA.required, [
+          "reply",
+          "recommendedProductIds",
+        ]);
+        let capturedSdkRequest = null;
+        const structuredResult = await geminiGateway.generateGroceryAdvice({
+          systemInstruction: "GreenBasket assistant rules",
+          contents: [{ role: "user", parts: [{ text: "Fresh tomato options?" }] }],
+          client: {
+            models: {
+              async generateContent(req) {
+                capturedSdkRequest = req;
+                return {
+                  text: JSON.stringify({
+                    reply: "Try fresh Roma tomatoes.",
+                    recommendedProductIds: ["prod-123"],
+                  }),
+                };
+              },
+            },
+          },
+        });
+        assert.equal(capturedSdkRequest.model, env.geminiModel);
+        assert.equal(
+          capturedSdkRequest.config.responseMimeType,
+          "application/json"
+        );
+        assert.deepEqual(
+          capturedSdkRequest.config.responseSchema,
+          ASSISTANT_RESPONSE_SCHEMA
+        );
+        assert.equal(structuredResult.reply, "Try fresh Roma tomatoes.");
+        assert.deepEqual(structuredResult.recommendedProductIds, ["prod-123"]);
 
         // Simulated provider timeout bubbles 504
         await assert.rejects(
