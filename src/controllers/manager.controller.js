@@ -2,12 +2,14 @@ import {
   createManagerProduct,
   deleteManagerProduct,
   getAssignedStoreDetails,
+  getManagerOrderById,
   getManagerOverviewStats,
   getManagerProductById,
   getManagerProfile,
   listManagerOrders,
   listManagerProducts,
   updateAssignedStoreDetails,
+  updateManagerOrderStatus,
   updateManagerProduct,
   updateManagerProductStock,
   updateManagerProfile,
@@ -104,6 +106,24 @@ export const getOrders = async (req, res) => {
   res
     .status(200)
     .json(new ApiResponse(200, "Store orders retrieved.", result));
+};
+
+export const getOrderById = async (req, res) => {
+  const order = await getManagerOrderById(req.storeId, req.validatedParams.id);
+  res
+    .status(200)
+    .json(new ApiResponse(200, "Store order retrieved.", { order }));
+};
+
+export const patchOrderStatus = async (req, res) => {
+  const order = await updateManagerOrderStatus(
+    req.storeId,
+    req.validatedParams.id,
+    req.validatedBody.orderStatus
+  );
+  res
+    .status(200)
+    .json(new ApiResponse(200, "Order status updated.", { order }));
 };
 
 export const getProfile = async (req, res) => {

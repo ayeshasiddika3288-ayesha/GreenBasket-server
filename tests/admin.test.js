@@ -5,6 +5,7 @@ import mongoose from "mongoose";
 import adminRoutes from "../src/routes/admin.routes.js";
 import { errorMiddleware } from "../src/middlewares/error.middleware.js";
 import { Product } from "../src/models/Product.js";
+import { Order } from "../src/models/Order.js";
 import { Store } from "../src/models/Store.js";
 import { User } from "../src/models/User.js";
 import { env } from "../src/config/env.js";
@@ -157,10 +158,11 @@ describe("GreenBasket Step 4 — Admin Dashboard APIs & RBAC", () => {
   });
 
   describe("2. Overview aggregation logic (mocked Mongoose aggregations)", () => {
-    it("aggregates user roles, stores, products, and reports pending Order/Payment modules honestly", async () => {
+    it("aggregates user roles, stores, products, orders, and reports pending Payment module honestly", async () => {
       const origUserAgg = User.aggregate;
       const origStoreAgg = Store.aggregate;
       const origProductAgg = Product.aggregate;
+      const origOrderAgg = Order.aggregate;
 
       let productAggCalls = 0;
       User.aggregate = async () => [
@@ -182,6 +184,9 @@ describe("GreenBasket Step 4 — Admin Dashboard APIs & RBAC", () => {
           { category: "Dairy & Eggs", products: 12 },
         ];
       };
+      Order.aggregate = async () => [
+        { totalOrders: 15, pendingOrders: 4, deliveredOrders: 9 },
+      ];
 
       try {
         const overview = await getAdminOverviewStats();
@@ -192,15 +197,18 @@ describe("GreenBasket Step 4 — Admin Dashboard APIs & RBAC", () => {
         assert.equal(overview.metrics.inactiveStores, 1);
         assert.equal(overview.metrics.totalProducts, 40);
         assert.equal(overview.metrics.availableProducts, 35);
-        assert.equal(overview.modules.ordersReady, false);
+        assert.equal(overview.modules.ordersReady, true);
         assert.equal(overview.modules.paymentsReady, false);
-        assert.equal(overview.metrics.totalOrders, null);
+        assert.equal(overview.metrics.totalOrders, 15);
+        assert.equal(overview.metrics.pendingOrders, 4);
+        assert.equal(overview.metrics.deliveredOrders, 9);
         assert.equal(overview.metrics.totalRevenue, null);
         assert.equal(overview.charts.productsByCategory.length, 2);
       } finally {
         User.aggregate = origUserAgg;
         Store.aggregate = origStoreAgg;
         Product.aggregate = origProductAgg;
+        Order.aggregate = origOrderAgg;
       }
     });
   });

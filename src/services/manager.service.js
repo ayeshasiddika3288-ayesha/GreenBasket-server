@@ -7,6 +7,7 @@ import { User } from "../models/User.js";
 import { ApiError } from "../utils/ApiError.js";
 import { formatProductDTO } from "./catalog.service.js";
 import { uploadImageToCloudinary } from "./cloudinary.service.js";
+import { formatOrderDTO, restoreOrderItemsStock } from "./order.service.js";
 
 const escapeRegex = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
@@ -155,15 +156,11 @@ export const getManagerOverviewStats = async (storeId) => {
           _id: null,
           totalOrders: { $sum: 1 },
           pendingOrders: {
-            $sum: { $cond: [{ $eq: ["$status", "pending"] }, 1, 0] },
+            $sum: { $cond: [{ $eq: ["$orderStatus", "pending"] }, 1, 0] },
           },
           completedOrders: {
             $sum: {
-              $cond: [
-                { $in: ["$status", ["delivered", "completed"]] },
-                1,
-                0,
-              ],
+              $cond: [{ $eq: ["$orderStatus", "delivered"] }, 1, 0],
             },
           },
         },
@@ -503,6 +500,15 @@ export const deleteManagerProduct = async (storeId, productId) => {
   return { id: deleted._id.toString() };
 };
 
+export const ALLOWED_MANAGER_ORDER_TRANSITIONS = {
+  pending: ["confirmed", "cancelled"],
+  confirmed: ["ready_for_delivery", "cancelled"],
+  ready_for_delivery: ["out_for_delivery"],
+  out_for_delivery: ["delivered"],
+  delivered: [],
+  cancelled: [],
+};
+
 export const listManagerOrders = async (
   storeId,
   { status, search, page, limit }
@@ -524,7 +530,7 @@ export const listManagerOrders = async (
 
   const filter = { store: storeId };
   if (status && status !== "all") {
-    filter.status = status;
+    filter.orderStatus = status;
   }
   if (search) {
     const safePattern = new RegExp(escapeRegex(search), "i");
@@ -538,13 +544,14 @@ export const listManagerOrders = async (
 
   const docs = await OrderModel.find(filter)
     .populate("customer", "name email")
+    .populate("store", "name slug logo address")
     .sort({ createdAt: -1 })
     .skip(skip)
     .limit(limit)
     .lean();
 
   return {
-    orders: docs,
+    orders: docs.map(formatOrderDTO),
     pagination: {
       currentPage: safePage,
       totalPages,
@@ -553,6 +560,109 @@ export const listManagerOrders = async (
     },
     moduleReady: true,
   };
+};
+
+export const getManagerOrderById = async (storeId, orderId) => {
+  const OrderModel = mongoose.models.Order;
+  if (!OrderModel) {
+    throw new ApiError(503, "Order module is unavailable.");
+  }
+
+  const order = await OrderModel.findOne({ _id: orderId, store: storeId })
+    .populate("customer", "name email")
+    .populate("store", "name slug logo address")
+    .lean();
+
+  if (!order) {
+    throw new ApiError(404, "Order not found in your assigned store.");
+  }
+
+  return formatOrderDTO(order);
+};
+
+export const updateManagerOrderStatus = async (
+  storeId,
+  orderId,
+  nextStatus
+) => {
+  const OrderModel = mongoose.models.Order;
+  if (!OrderModel) {
+    throw new ApiError(503, "Order module is unavailable.");
+  }
+
+  const currentOrder = await OrderModel.findOne({
+    _id: orderId,
+    store: storeId,
+  })
+    .select("orderStatus stockRestored items")
+    .lean();
+
+  if (!currentOrder) {
+    throw new ApiError(404, "Order not found in your assigned store.");
+  }
+
+  const allowedNext =
+    ALLOWED_MANAGER_ORDER_TRANSITIONS[currentOrder.orderStatus] || [];
+
+  if (!allowedNext.includes(nextStatus)) {
+    throw new ApiError(
+      400,
+      `Invalid status transition from "${currentOrder.orderStatus}" to "${nextStatus}".`
+    );
+  }
+
+  if (nextStatus === "cancelled") {
+    const cancelled = await OrderModel.findOneAndUpdate(
+      {
+        _id: orderId,
+        store: storeId,
+        orderStatus: currentOrder.orderStatus,
+        stockRestored: false,
+      },
+      {
+        $set: {
+          orderStatus: "cancelled",
+          stockRestored: true,
+          cancelledAt: new Date(),
+          cancelledBy: "store_manager",
+        },
+      },
+      { new: true }
+    )
+      .populate("customer", "name email")
+      .populate("store", "name slug logo address");
+
+    if (!cancelled) {
+      throw new ApiError(
+        409,
+        "Order status changed concurrently and could not be cancelled."
+      );
+    }
+
+    await restoreOrderItemsStock(cancelled.items);
+    return formatOrderDTO(cancelled.toObject());
+  }
+
+  const updated = await OrderModel.findOneAndUpdate(
+    {
+      _id: orderId,
+      store: storeId,
+      orderStatus: currentOrder.orderStatus,
+    },
+    { $set: { orderStatus: nextStatus } },
+    { new: true }
+  )
+    .populate("customer", "name email")
+    .populate("store", "name slug logo address");
+
+  if (!updated) {
+    throw new ApiError(
+      409,
+      "Order status changed concurrently. Please refresh and try again."
+    );
+  }
+
+  return formatOrderDTO(updated.toObject());
 };
 
 export const getManagerProfile = async (managerId) => {

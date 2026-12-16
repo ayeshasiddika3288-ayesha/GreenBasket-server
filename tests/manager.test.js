@@ -6,6 +6,7 @@ import { env } from "../src/config/env.js";
 import { errorMiddleware } from "../src/middlewares/error.middleware.js";
 import { uploadSingleProductImage } from "../src/middlewares/upload.middleware.js";
 import { Category } from "../src/models/Category.js";
+import { Order } from "../src/models/Order.js";
 import { Product } from "../src/models/Product.js";
 import { Store } from "../src/models/Store.js";
 import { User } from "../src/models/User.js";
@@ -209,10 +210,11 @@ describe("GreenBasket Step 5 — Store Manager Dashboard APIs & Store Isolation"
   });
 
   describe("2. Manager overview aggregation (mocked Mongoose)", () => {
-    it("aggregates store product/inventory counts and reports pending Order/Payment modules honestly", async () => {
+    it("aggregates store product/inventory/order counts and reports pending Payment module honestly", async () => {
       const storeId = new mongoose.Types.ObjectId();
       const origStoreFindById = Store.findById;
       const origProdAgg = Product.aggregate;
+      const origOrderAgg = Order.aggregate;
 
       let aggCall = 0;
       Store.findById = () =>
@@ -236,6 +238,9 @@ describe("GreenBasket Step 5 — Store Manager Dashboard APIs & Store Isolation"
         }
         return [{ category: "Fresh Vegetables", products: 7 }];
       };
+      Order.aggregate = async () => [
+        { totalOrders: 8, pendingOrders: 2, completedOrders: 5 },
+      ];
 
       try {
         const overview = await getManagerOverviewStats(storeId.toString());
@@ -244,12 +249,16 @@ describe("GreenBasket Step 5 — Store Manager Dashboard APIs & Store Isolation"
         assert.equal(overview.metrics.availableProducts, 10);
         assert.equal(overview.metrics.lowStockProducts, 3);
         assert.equal(overview.metrics.outOfStockProducts, 2);
-        assert.equal(overview.modules.ordersReady, false);
-        assert.equal(overview.metrics.totalOrders, null);
+        assert.equal(overview.modules.ordersReady, true);
+        assert.equal(overview.modules.paymentsReady, false);
+        assert.equal(overview.metrics.totalOrders, 8);
+        assert.equal(overview.metrics.pendingOrders, 2);
+        assert.equal(overview.metrics.completedOrders, 5);
         assert.equal(overview.metrics.totalSales, null);
       } finally {
         Store.findById = origStoreFindById;
         Product.aggregate = origProdAgg;
+        Order.aggregate = origOrderAgg;
       }
     });
   });

@@ -1,11 +1,13 @@
 import { Router } from "express";
 import {
+  getOrderById,
   getOrders,
   getOverview,
   getProductById,
   getProducts,
   getProfile,
   getStore,
+  patchOrderStatus,
   patchProduct,
   patchProductStock,
   patchProfile,
@@ -31,6 +33,7 @@ import {
   createManagerProductSchema,
   managerOrdersQuerySchema,
   managerProductsQuerySchema,
+  updateManagerOrderStatusSchema,
   updateManagerProductSchema,
   updateManagerProfileSchema,
   updateManagerStoreSchema,
@@ -88,6 +91,17 @@ router.delete(
 );
 
 router.get("/orders", validateQuery(managerOrdersQuerySchema), getOrders);
+router.get(
+  "/orders/:id",
+  validateParams(objectIdParamSchema),
+  getOrderById
+);
+router.patch(
+  "/orders/:id/status",
+  validateParams(objectIdParamSchema),
+  validateBody(updateManagerOrderStatusSchema),
+  patchOrderStatus
+);
 
 router.get("/profile", getProfile);
 router.patch("/profile", validateBody(updateManagerProfileSchema), patchProfile);

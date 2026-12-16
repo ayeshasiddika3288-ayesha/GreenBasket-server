@@ -192,6 +192,18 @@ export const managerOrdersQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(50).optional().default(10),
 });
 
+export const updateManagerOrderStatusSchema = z
+  .object({
+    orderStatus: z.enum([
+      "confirmed",
+      "cancelled",
+      "ready_for_delivery",
+      "out_for_delivery",
+      "delivered",
+    ]),
+  })
+  .strict();
+
 export const updateManagerProfileSchema = z
   .object({
     name: z

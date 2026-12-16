@@ -191,12 +191,12 @@ export const getAdminOverviewStats = async () => {
           totalOrders: { $sum: 1 },
           pendingOrders: {
             $sum: {
-              $cond: [{ $eq: ["$status", "pending"] }, 1, 0],
+              $cond: [{ $eq: ["$orderStatus", "pending"] }, 1, 0],
             },
           },
           deliveredOrders: {
             $sum: {
-              $cond: [{ $eq: ["$status", "delivered"] }, 1, 0],
+              $cond: [{ $eq: ["$orderStatus", "delivered"] }, 1, 0],
             },
           },
         },
