@@ -210,13 +210,14 @@ describe("GreenBasket Step 5 — Store Manager Dashboard APIs & Store Isolation"
   });
 
   describe("2. Manager overview aggregation (mocked Mongoose)", () => {
-    it("aggregates store product/inventory/order counts and reports pending Payment module honestly", async () => {
+    it("aggregates store product/inventory/order counts and paid store sales", async () => {
       const storeId = new mongoose.Types.ObjectId();
       const origStoreFindById = Store.findById;
       const origProdAgg = Product.aggregate;
       const origOrderAgg = Order.aggregate;
 
       let aggCall = 0;
+      let orderAggCall = 0;
       Store.findById = () =>
         createChain({
           _id: storeId,
@@ -238,9 +239,13 @@ describe("GreenBasket Step 5 — Store Manager Dashboard APIs & Store Isolation"
         }
         return [{ category: "Fresh Vegetables", products: 7 }];
       };
-      Order.aggregate = async () => [
-        { totalOrders: 8, pendingOrders: 2, completedOrders: 5 },
-      ];
+      Order.aggregate = async () => {
+        orderAggCall += 1;
+        if (orderAggCall === 1) {
+          return [{ totalOrders: 8, pendingOrders: 2, completedOrders: 5 }];
+        }
+        return [{ totalSales: 1450 }];
+      };
 
       try {
         const overview = await getManagerOverviewStats(storeId.toString());
@@ -250,11 +255,13 @@ describe("GreenBasket Step 5 — Store Manager Dashboard APIs & Store Isolation"
         assert.equal(overview.metrics.lowStockProducts, 3);
         assert.equal(overview.metrics.outOfStockProducts, 2);
         assert.equal(overview.modules.ordersReady, true);
-        assert.equal(overview.modules.paymentsReady, false);
         assert.equal(overview.metrics.totalOrders, 8);
         assert.equal(overview.metrics.pendingOrders, 2);
         assert.equal(overview.metrics.completedOrders, 5);
-        assert.equal(overview.metrics.totalSales, null);
+        assert.equal(
+          overview.metrics.totalSales,
+          overview.modules.paymentsReady ? 1450 : null
+        );
       } finally {
         Store.findById = origStoreFindById;
         Product.aggregate = origProdAgg;

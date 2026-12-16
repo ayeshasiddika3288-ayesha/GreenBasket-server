@@ -178,9 +178,15 @@ export const getManagerOverviewStats = async (storeId) => {
   }
 
   if (PaymentModel && OrderModel) {
-    const salesAgg = await PaymentModel.aggregate([
-      { $match: { store: storeObjectId, status: "paid" } },
-      { $group: { _id: null, totalSales: { $sum: "$amount" } } },
+    const salesAgg = await OrderModel.aggregate([
+      {
+        $match: {
+          store: storeObjectId,
+          paymentStatus: "paid",
+          orderStatus: { $ne: "cancelled" },
+        },
+      },
+      { $group: { _id: null, totalSales: { $sum: "$totalAmount" } } },
     ]);
     totalSales = salesAgg[0]?.totalSales || 0;
   }
@@ -660,6 +666,92 @@ export const updateManagerOrderStatus = async (
       409,
       "Order status changed concurrently. Please refresh and try again."
     );
+  }
+
+  return formatOrderDTO(updated.toObject());
+};
+
+/**
+ * Narrowly scoped COD collection confirmation for delivered COD orders belonging
+ * to the authenticated manager's assigned store. Never allows modifying online
+ * (SSLCommerz) payment statuses, transaction IDs, or amounts.
+ */
+export const confirmManagerCodCollected = async (storeId, orderId) => {
+  const OrderModel = mongoose.models.Order;
+  const PaymentModel = mongoose.models.Payment;
+  if (!OrderModel) {
+    throw new ApiError(503, "Order module is unavailable.");
+  }
+
+  const existing = await OrderModel.findOne({ _id: orderId, store: storeId })
+    .select("paymentMethod orderStatus paymentStatus checkoutGroupId")
+    .lean();
+
+  if (!existing) {
+    throw new ApiError(404, "Order not found in your assigned store.");
+  }
+
+  if (existing.paymentMethod !== "cod") {
+    throw new ApiError(
+      403,
+      "Store Managers cannot modify online payment statuses or transactions."
+    );
+  }
+
+  if (existing.orderStatus !== "delivered") {
+    throw new ApiError(
+      400,
+      "COD payment collection can only be confirmed after the order is delivered."
+    );
+  }
+
+  if (existing.paymentStatus === "paid") {
+    throw new ApiError(400, "This COD order has already been marked paid.");
+  }
+
+  const updated = await OrderModel.findOneAndUpdate(
+    {
+      _id: orderId,
+      store: storeId,
+      paymentMethod: "cod",
+      orderStatus: "delivered",
+      paymentStatus: "unpaid",
+    },
+    { $set: { paymentStatus: "paid" } },
+    { new: true }
+  )
+    .populate("customer", "name email")
+    .populate("store", "name slug logo address");
+
+  if (!updated) {
+    throw new ApiError(
+      409,
+      "Order payment status changed concurrently. Please refresh."
+    );
+  }
+
+  if (PaymentModel) {
+    const unpaidSiblings = await OrderModel.countDocuments({
+      checkoutGroupId: updated.checkoutGroupId,
+      orderStatus: { $ne: "cancelled" },
+      paymentStatus: { $ne: "paid" },
+    });
+
+    if (unpaidSiblings === 0) {
+      await PaymentModel.findOneAndUpdate(
+        {
+          checkoutGroupId: updated.checkoutGroupId,
+          paymentMethod: "cod",
+          paymentStatus: { $ne: "paid" },
+        },
+        {
+          $set: {
+            paymentStatus: "paid",
+            paidAt: new Date(),
+          },
+        }
+      );
+    }
   }
 
   return formatOrderDTO(updated.toObject());

@@ -7,6 +7,7 @@ import {
   getProducts,
   getProfile,
   getStore,
+  patchOrderCodCollected,
   patchOrderStatus,
   patchProduct,
   patchProductStock,
@@ -101,6 +102,11 @@ router.patch(
   validateParams(objectIdParamSchema),
   validateBody(updateManagerOrderStatusSchema),
   patchOrderStatus
+);
+router.patch(
+  "/orders/:id/cod-collected",
+  validateParams(objectIdParamSchema),
+  patchOrderCodCollected
 );
 
 router.get("/profile", getProfile);

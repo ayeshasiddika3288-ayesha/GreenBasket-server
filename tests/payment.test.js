@@ -1,0 +1,656 @@
+import assert from "node:assert/strict";
+import { after, before, describe, it } from "node:test";
+import express from "express";
+import mongoose from "mongoose";
+import { env } from "../src/config/env.js";
+import { errorMiddleware } from "../src/middlewares/error.middleware.js";
+import { Order } from "../src/models/Order.js";
+import { Payment } from "../src/models/Payment.js";
+import { User } from "../src/models/User.js";
+import paymentRoutes from "../src/routes/payment.routes.js";
+import { listAdminTransactions } from "../src/services/admin.service.js";
+import { confirmManagerCodCollected } from "../src/services/manager.service.js";
+import {
+  handleSslcommerzCallback,
+  initiateSslcommerzPayment,
+  listCustomerPayments,
+  selectCodPayment,
+} from "../src/services/payment.service.js";
+import { signAccessToken } from "../src/utils/jwt.js";
+import { checkoutGroupBodySchema } from "../src/validators/payment.validator.js";
+
+const createChain = (result) => ({
+  populate() {
+    return this;
+  },
+  select() {
+    return this;
+  },
+  sort() {
+    return this;
+  },
+  skip() {
+    return this;
+  },
+  limit() {
+    return this;
+  },
+  lean: async () => result,
+});
+
+describe("GreenBasket Step 7 — Payment Integration (SSLCommerz + COD)", () => {
+  const origJwtSecret = env.jwtSecret;
+  let origReadyStateDescriptor;
+
+  before(() => {
+    env.jwtSecret = "test-step7-payment-jwt-secret-123456";
+  });
+
+  after(() => {
+    env.jwtSecret = origJwtSecret;
+    if (origReadyStateDescriptor) {
+      Object.defineProperty(
+        mongoose.connection,
+        "readyState",
+        origReadyStateDescriptor
+      );
+    }
+  });
+
+  describe("1. Role access restrictions & Zod payload tampering protection", () => {
+    it("blocks guests, admins, and store managers on customer payment routes", async () => {
+      origReadyStateDescriptor = Object.getOwnPropertyDescriptor(
+        mongoose.connection,
+        "readyState"
+      );
+      Object.defineProperty(mongoose.connection, "readyState", {
+        configurable: true,
+        get: () => 1,
+      });
+
+      const customer = new User({
+        name: "Cust",
+        email: "p-cust@example.com",
+        role: "customer",
+        status: "active",
+      });
+      const admin = new User({
+        name: "Adm",
+        email: "p-adm@example.com",
+        role: "admin",
+        status: "active",
+      });
+      const manager = new User({
+        name: "Mgr",
+        email: "p-mgr@example.com",
+        role: "store_manager",
+        status: "active",
+      });
+
+      const userMap = new Map([
+        [customer._id.toString(), customer],
+        [admin._id.toString(), admin],
+        [manager._id.toString(), manager],
+      ]);
+
+      const origFindById = User.findById;
+      const origPaymentCount = Payment.countDocuments;
+      const origPaymentFind = Payment.find;
+      User.findById = async (id) => userMap.get(String(id)) || null;
+      Payment.countDocuments = async () => 0;
+      Payment.find = () => createChain([]);
+
+      const testApp = express();
+      testApp.use(express.json());
+      testApp.use("/api/payments", paymentRoutes);
+      testApp.use(errorMiddleware);
+
+      const server = await new Promise((resolve) => {
+        const s = testApp.listen(0, () => resolve(s));
+      });
+
+      try {
+        const baseUrl = `http://127.0.0.1:${server.address().port}`;
+
+        assert.equal((await fetch(`${baseUrl}/api/payments/my`)).status, 401);
+        assert.equal(
+          (
+            await fetch(`${baseUrl}/api/payments/sslcommerz/initiate`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ checkoutGroupId: "CHK-20261217-123456" }),
+            })
+          ).status,
+          401
+        );
+
+        for (const nonCust of [admin, manager]) {
+          const token = signAccessToken(nonCust);
+          assert.equal(
+            (
+              await fetch(`${baseUrl}/api/payments/my`, {
+                headers: { Authorization: `Bearer ${token}` },
+              })
+            ).status,
+            403
+          );
+          assert.equal(
+            (
+              await fetch(`${baseUrl}/api/payments/cod/confirm`, {
+                method: "POST",
+                headers: {
+                  "Content-Type": "application/json",
+                  Authorization: `Bearer ${token}`,
+                },
+                body: JSON.stringify({ checkoutGroupId: "CHK-20261217-123456" }),
+              })
+            ).status,
+            403
+          );
+        }
+
+        const custRes = await fetch(`${baseUrl}/api/payments/my`, {
+          headers: { Authorization: `Bearer ${signAccessToken(customer)}` },
+        });
+        assert.equal(custRes.status, 200);
+      } finally {
+        User.findById = origFindById;
+        Payment.countDocuments = origPaymentCount;
+        Payment.find = origPaymentFind;
+        if (origReadyStateDescriptor) {
+          Object.defineProperty(
+            mongoose.connection,
+            "readyState",
+            origReadyStateDescriptor
+          );
+          origReadyStateDescriptor = null;
+        }
+        await new Promise((resolve) => server.close(resolve));
+      }
+    });
+
+    it("rejects client-submitted amount, paymentStatus, or customerId in payment request body", () => {
+      assert.throws(() =>
+        checkoutGroupBodySchema.parse({
+          checkoutGroupId: "CHK-20261217-111111",
+          amount: 1,
+        })
+      );
+      assert.throws(() =>
+        checkoutGroupBodySchema.parse({
+          checkoutGroupId: "CHK-20261217-111111",
+          paymentStatus: "paid",
+        })
+      );
+    });
+  });
+
+  describe("2. SSLCommerz initiation, ownership, combined amount & duplicate prevention", () => {
+    it("blocks initiation for another customer's checkout group and calculates combined server amount", async () => {
+      const custA = new User({
+        name: "Cust A",
+        email: "custa@example.com",
+        role: "customer",
+        status: "active",
+      });
+      const custB = new User({
+        name: "Cust B",
+        email: "custb@example.com",
+        role: "customer",
+        status: "active",
+      });
+      const groupId = "CHK-20261217-GROUP1";
+
+      const ordersForA = [
+        {
+          _id: new mongoose.Types.ObjectId(),
+          checkoutGroupId: groupId,
+          customer: custA._id,
+          orderStatus: "pending",
+          paymentStatus: "unpaid",
+          totalAmount: 180,
+          items: [{ name: "Tomatoes" }],
+          deliveryInfo: { recipientName: "Cust A", deliveryAddress: "Dhaka" },
+        },
+        {
+          _id: new mongoose.Types.ObjectId(),
+          checkoutGroupId: groupId,
+          customer: custA._id,
+          orderStatus: "pending",
+          paymentStatus: "unpaid",
+          totalAmount: 260,
+          items: [{ name: "Milk" }],
+          deliveryInfo: { recipientName: "Cust A", deliveryAddress: "Dhaka" },
+        },
+      ];
+
+      const origOrderFind = Order.find;
+      const origOrderExists = Order.exists;
+      const origOrderUpdateMany = Order.updateMany;
+      const origPayFindOne = Payment.findOne;
+      const origPayCreate = Payment.create;
+
+      Order.find = (q) =>
+        createChain(
+          String(q.customer) === custA._id.toString() ? ordersForA : []
+        );
+      Order.exists = async () => true;
+      Order.updateMany = async () => ({ modifiedCount: 2 });
+
+      let savedPayment = null;
+      Payment.findOne = () => createChain(savedPayment);
+      Payment.create = async (doc) => {
+        savedPayment = { ...doc, _id: new mongoose.Types.ObjectId() };
+        return savedPayment;
+      };
+
+      try {
+        // Customer B blocked
+        await assert.rejects(
+          () => initiateSslcommerzPayment(custB, groupId),
+          { statusCode: 403 }
+        );
+
+        // Provider failure bubbles 502 without marking paid
+        await assert.rejects(
+          () =>
+            initiateSslcommerzPayment(custA, groupId, {
+              async initiateSession() {
+                const err = new Error("Gateway error");
+                err.statusCode = 502;
+                throw err;
+              },
+            }),
+          { statusCode: 502 }
+        );
+
+        // Valid initiation computes 180 + 260 = 440 BDT
+        let passedAmount = null;
+        const initRes = await initiateSslcommerzPayment(custA, groupId, {
+          async initiateSession(params) {
+            passedAmount = params.amount;
+            return {
+              gatewayPageURL: "https://sandbox.sslcommerz.com/gw/session-1",
+              sessionKey: "SESS-123",
+            };
+          },
+        });
+        assert.equal(passedAmount, 440);
+        assert.equal(initRes.amount, 440);
+        assert.equal(initRes.currency, "BDT");
+        assert.equal(
+          initRes.gatewayPageURL,
+          "https://sandbox.sslcommerz.com/gw/session-1"
+        );
+
+        // Duplicate initiation blocked once paid
+        savedPayment.paymentStatus = "paid";
+        await assert.rejects(
+          () => initiateSslcommerzPayment(custA, groupId),
+          { statusCode: 409 }
+        );
+      } finally {
+        Order.find = origOrderFind;
+        Order.exists = origOrderExists;
+        Order.updateMany = origOrderUpdateMany;
+        Payment.findOne = origPayFindOne;
+        Payment.create = origPayCreate;
+      }
+    });
+  });
+
+  describe("3. Callback & IPN verification, mismatch rejection & idempotency (mocked provider)", () => {
+    it("rejects browser success without val_id, amount/currency/tran_id mismatch, and processes valid verified callback idempotently", async () => {
+      const custId = new mongoose.Types.ObjectId();
+      const orderIds = [
+        new mongoose.Types.ObjectId(),
+        new mongoose.Types.ObjectId(),
+      ];
+      const paymentDoc = {
+        _id: new mongoose.Types.ObjectId(),
+        checkoutGroupId: "CHK-20261217-GROUP2",
+        customer: custId,
+        orders: orderIds,
+        amount: 500,
+        currency: "BDT",
+        paymentMethod: "sslcommerz",
+        paymentStatus: "initiated",
+        transactionId: "GB-SSL-20261217-TX01",
+      };
+
+      const origPayFindOne = Payment.findOne;
+      const origPayFindOneAndUpdate = Payment.findOneAndUpdate;
+      const origOrderCount = Order.countDocuments;
+      const origOrderUpdateMany = Order.updateMany;
+      const origStartSession = mongoose.startSession;
+
+      let orderPaidUpdates = 0;
+
+      Payment.findOne = async ({ transactionId }) =>
+        transactionId === paymentDoc.transactionId ? paymentDoc : null;
+      Payment.findOneAndUpdate = async (query, update) => {
+        if (
+          query.paymentStatus?.$ne === "paid" &&
+          paymentDoc.paymentStatus === "paid"
+        ) {
+          return null;
+        }
+        Object.assign(paymentDoc, update.$set);
+        return paymentDoc;
+      };
+      Order.countDocuments = async () => 2;
+      Order.updateMany = async () => {
+        orderPaidUpdates += 1;
+        return { modifiedCount: 2 };
+      };
+      mongoose.startSession = async () => ({
+        withTransaction: async (fn) => fn(),
+        endSession: async () => {},
+      });
+
+      try {
+        // Unknown transaction ID -> 404
+        await assert.rejects(
+          () => handleSslcommerzCallback("success", { tran_id: "UNKNOWN" }),
+          { statusCode: 404 }
+        );
+
+        // Missing val_id on browser redirect -> 400 and does NOT mark paid
+        await assert.rejects(
+          () =>
+            handleSslcommerzCallback("success", {
+              tran_id: paymentDoc.transactionId,
+            }),
+          { statusCode: 400 }
+        );
+        assert.equal(paymentDoc.paymentStatus, "failed");
+        assert.equal(orderPaidUpdates, 0);
+
+        // Amount mismatch -> 400
+        await assert.rejects(
+          () =>
+            handleSslcommerzCallback(
+              "success",
+              { tran_id: paymentDoc.transactionId, val_id: "VAL-1" },
+              {
+                async validateTransaction() {
+                  return {
+                    status: "VALID",
+                    tran_id: paymentDoc.transactionId,
+                    val_id: "VAL-1",
+                    amount: "450.00",
+                    currency: "BDT",
+                  };
+                },
+              }
+            ),
+          { statusCode: 400 }
+        );
+        assert.equal(paymentDoc.paymentStatus, "failed");
+
+        // Currency mismatch -> 400
+        await assert.rejects(
+          () =>
+            handleSslcommerzCallback(
+              "success",
+              { tran_id: paymentDoc.transactionId, val_id: "VAL-2" },
+              {
+                async validateTransaction() {
+                  return {
+                    status: "VALID",
+                    tran_id: paymentDoc.transactionId,
+                    val_id: "VAL-2",
+                    amount: "500.00",
+                    currency: "USD",
+                  };
+                },
+              }
+            ),
+          { statusCode: 400 }
+        );
+
+        // Invalid provider status -> 400
+        await assert.rejects(
+          () =>
+            handleSslcommerzCallback(
+              "success",
+              { tran_id: paymentDoc.transactionId, val_id: "VAL-3" },
+              {
+                async validateTransaction() {
+                  return {
+                    status: "FAILED",
+                    tran_id: paymentDoc.transactionId,
+                    val_id: "VAL-3",
+                    amount: "500.00",
+                    currency: "BDT",
+                  };
+                },
+              }
+            ),
+          { statusCode: 400 }
+        );
+
+        // Failed & cancelled callbacks keep retry eligibility without marking paid
+        const cancelRes = await handleSslcommerzCallback("cancel", {
+          tran_id: paymentDoc.transactionId,
+        });
+        assert.equal(cancelRes.status, "cancelled");
+        assert.equal(orderPaidUpdates, 0);
+
+        // Valid verified SSLCommerz callback marks Payment & all Orders paid once
+        const okRes = await handleSslcommerzCallback(
+          "success",
+          { tran_id: paymentDoc.transactionId, val_id: "VAL-OK" },
+          {
+            async validateTransaction() {
+              return {
+                status: "VALID",
+                tran_id: paymentDoc.transactionId,
+                val_id: "VAL-OK",
+                amount: "500.00",
+                currency: "BDT",
+                bank_tran_id: "BANK-999",
+              };
+            },
+          }
+        );
+        assert.equal(okRes.status, "paid");
+        assert.equal(okRes.alreadyProcessed, false);
+        assert.equal(paymentDoc.paymentStatus, "paid");
+        assert.equal(orderPaidUpdates, 1);
+
+        // Duplicate IPN callback is idempotent and does NOT repeat order updates
+        const dupIpn = await handleSslcommerzCallback("ipn", {
+          tran_id: paymentDoc.transactionId,
+          val_id: "VAL-OK",
+          status: "VALID",
+        });
+        assert.equal(dupIpn.status, "paid");
+        assert.equal(dupIpn.alreadyProcessed, true);
+        assert.equal(orderPaidUpdates, 1);
+      } finally {
+        Payment.findOne = origPayFindOne;
+        Payment.findOneAndUpdate = origPayFindOneAndUpdate;
+        Order.countDocuments = origOrderCount;
+        Order.updateMany = origOrderUpdateMany;
+        mongoose.startSession = origStartSession;
+      }
+    });
+  });
+
+  describe("4. COD lifecycle, Customer history, Admin ledger & Manager restrictions", () => {
+    it("confirms COD without calling SSLCommerz and keeps orders unpaid until delivered collection", async () => {
+      const custId = new mongoose.Types.ObjectId();
+      const groupId = "CHK-20261217-COD01";
+      const orderId = new mongoose.Types.ObjectId();
+      const storeA = new mongoose.Types.ObjectId();
+      const storeB = new mongoose.Types.ObjectId();
+
+      const orderDoc = {
+        _id: orderId,
+        orderNumber: "GB-20261217-COD1",
+        checkoutGroupId: groupId,
+        customer: custId,
+        store: storeA,
+        items: [],
+        deliveryInfo: { recipientName: "A", contactNumber: "1", deliveryAddress: "Dhaka" },
+        subtotal: 200,
+        discountAmount: 0,
+        deliveryCharge: 60,
+        totalAmount: 260,
+        orderStatus: "pending",
+        paymentStatus: "unpaid",
+        paymentMethod: "unselected",
+      };
+
+      const origOrderFind = Order.find;
+      const origOrderUpdateMany = Order.updateMany;
+      const origOrderFindOne = Order.findOne;
+      const origOrderFindOneAndUpdate = Order.findOneAndUpdate;
+      const origOrderCount = Order.countDocuments;
+      const origPayFindOne = Payment.findOne;
+      const origPayCreate = Payment.create;
+      const origPayFindById = Payment.findById;
+      const origPayUpdate = Payment.findOneAndUpdate;
+
+      Order.find = () => createChain([orderDoc]);
+      Order.updateMany = async (_q, update) => {
+        orderDoc.paymentMethod = update.$set.paymentMethod;
+        orderDoc.paymentStatus = update.$set.paymentStatus;
+        orderDoc.transactionId = update.$set.transactionId;
+      };
+      Payment.findOne = () => createChain(null);
+      let createdCod = null;
+      Payment.create = async (doc) => {
+        createdCod = { ...doc, _id: new mongoose.Types.ObjectId() };
+        return createdCod;
+      };
+      Payment.findById = () => createChain(createdCod);
+
+      try {
+        const codRes = await selectCodPayment(custId.toString(), groupId);
+        assert.equal(codRes.paymentMethod, "cod");
+        assert.equal(codRes.paymentStatus, "pending");
+        assert.equal(orderDoc.paymentMethod, "cod");
+        assert.equal(orderDoc.paymentStatus, "unpaid");
+
+        // Manager from Store B cannot access Store A order
+        Order.findOne = (q) =>
+          createChain(
+            String(q.store) === storeA.toString() ? orderDoc : null
+          );
+
+        await assert.rejects(
+          () => confirmManagerCodCollected(storeB.toString(), orderId.toString()),
+          { statusCode: 404 }
+        );
+
+        // Manager cannot confirm cash collected while order is still pending
+        await assert.rejects(
+          () => confirmManagerCodCollected(storeA.toString(), orderId.toString()),
+          { statusCode: 400 }
+        );
+
+        // Manager cannot modify SSLCommerz order payment status
+        orderDoc.paymentMethod = "sslcommerz";
+        await assert.rejects(
+          () => confirmManagerCodCollected(storeA.toString(), orderId.toString()),
+          { statusCode: 403 }
+        );
+
+        // Delivered COD order can be marked collected by assigned Store Manager
+        orderDoc.paymentMethod = "cod";
+        orderDoc.orderStatus = "delivered";
+        Order.findOneAndUpdate = () => ({
+          populate() {
+            return this;
+          },
+          then: (resolve, reject) =>
+            Promise.resolve({
+              ...orderDoc,
+              paymentStatus: "paid",
+              toObject: () => ({ ...orderDoc, paymentStatus: "paid" }),
+            }).then(resolve, reject),
+        });
+        Order.countDocuments = async () => 0;
+        let paymentMarkedPaid = false;
+        Payment.findOneAndUpdate = async () => {
+          paymentMarkedPaid = true;
+        };
+
+        const collected = await confirmManagerCodCollected(
+          storeA.toString(),
+          orderId.toString()
+        );
+        assert.equal(collected.paymentStatus, "paid");
+        assert.equal(paymentMarkedPaid, true);
+      } finally {
+        Order.find = origOrderFind;
+        Order.updateMany = origOrderUpdateMany;
+        Order.findOne = origOrderFindOne;
+        Order.findOneAndUpdate = origOrderFindOneAndUpdate;
+        Order.countDocuments = origOrderCount;
+        Payment.findOne = origPayFindOne;
+        Payment.create = origPayCreate;
+        Payment.findById = origPayFindById;
+        Payment.findOneAndUpdate = origPayUpdate;
+      }
+    });
+
+    it("scopes customer payment history and supports admin transaction filtering", async () => {
+      const custId = new mongoose.Types.ObjectId().toString();
+      const origCount = Payment.countDocuments;
+      const origFind = Payment.find;
+
+      let capturedCustomerFilter = null;
+      let capturedAdminFilter = null;
+
+      Payment.countDocuments = async (filter) => {
+        if (filter.customer) capturedCustomerFilter = filter;
+        else capturedAdminFilter = filter;
+        return 1;
+      };
+      Payment.find = () =>
+        createChain([
+          {
+            _id: new mongoose.Types.ObjectId(),
+            checkoutGroupId: "CHK-1",
+            transactionId: "GB-SSL-1",
+            amount: 300,
+            currency: "BDT",
+            paymentMethod: "sslcommerz",
+            paymentStatus: "paid",
+            orders: [{ orderNumber: "GB-1" }],
+            customer: { name: "Nadia", email: "n@example.com" },
+            paidAt: new Date(),
+            createdAt: new Date(),
+          },
+        ]);
+
+      try {
+        const custHist = await listCustomerPayments(custId, {
+          status: "paid",
+          method: "all",
+          page: 1,
+          limit: 10,
+        });
+        assert.equal(capturedCustomerFilter.customer, custId);
+        assert.equal(custHist.payments.length, 1);
+
+        const adminTx = await listAdminTransactions({
+          status: "paid",
+          method: "sslcommerz",
+          search: "GB-SSL",
+          page: 1,
+          limit: 10,
+        });
+        assert.equal(capturedAdminFilter.paymentStatus, "paid");
+        assert.equal(capturedAdminFilter.paymentMethod, "sslcommerz");
+        assert.equal(adminTx.transactions.length, 1);
+      } finally {
+        Payment.countDocuments = origCount;
+        Payment.find = origFind;
+      }
+    });
+  });
+});

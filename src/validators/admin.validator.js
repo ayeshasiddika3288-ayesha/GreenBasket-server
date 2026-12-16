@@ -124,9 +124,18 @@ export const updateStoreStatusSchema = z
 
 export const adminTransactionsQuerySchema = z.object({
   status: z
-    .enum(["all", "paid", "unpaid", "pending", "failed", "cancelled"])
+    .enum([
+      "all",
+      "initiated",
+      "pending",
+      "paid",
+      "failed",
+      "cancelled",
+      "refunded",
+    ])
     .optional()
     .default("all"),
+  method: z.enum(["all", "sslcommerz", "cod"]).optional().default("all"),
   search: z.string().trim().max(100).optional().default(""),
   page: z.coerce.number().int().min(1).optional().default(1),
   limit: z.coerce.number().int().min(1).max(50).optional().default(10),

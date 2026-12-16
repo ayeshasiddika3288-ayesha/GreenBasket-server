@@ -214,7 +214,7 @@ export const getAdminOverviewStats = async () => {
 
   if (PaymentModel) {
     const paymentAgg = await PaymentModel.aggregate([
-      { $match: { status: "paid" } },
+      { $match: { paymentStatus: "paid" } },
       {
         $group: {
           _id: null,
@@ -541,7 +541,13 @@ export const updateAdminStoreStatus = async (storeId, isActive) => {
   return formatAdminStoreDTO(store);
 };
 
-export const listAdminTransactions = async ({ status, search, page, limit }) => {
+export const listAdminTransactions = async ({
+  status,
+  method,
+  search,
+  page,
+  limit,
+}) => {
   const PaymentModel = mongoose.models.Payment;
 
   if (!PaymentModel) {
@@ -554,17 +560,24 @@ export const listAdminTransactions = async ({ status, search, page, limit }) => 
         limit,
       },
       moduleReady: false,
+      refundSupported: false,
     };
   }
 
   const filter = {};
   if (status && status !== "all") {
-    filter.status = status;
+    filter.paymentStatus = status;
+  }
+  if (method && method !== "all") {
+    filter.paymentMethod = method;
   }
 
   if (search) {
     const safePattern = new RegExp(escapeRegex(search), "i");
-    filter.$or = [{ transactionId: safePattern }, { orderNumber: safePattern }];
+    filter.$or = [
+      { transactionId: safePattern },
+      { checkoutGroupId: safePattern },
+    ];
   }
 
   const totalTransactions = await PaymentModel.countDocuments(filter);
@@ -575,7 +588,7 @@ export const listAdminTransactions = async ({ status, search, page, limit }) => 
 
   const docs = await PaymentModel.find(filter)
     .populate("customer", "name email")
-    .populate("order", "orderNumber")
+    .populate("orders", "orderNumber orderStatus")
     .sort({ createdAt: -1 })
     .skip(skip)
     .limit(limit)
@@ -585,12 +598,18 @@ export const listAdminTransactions = async ({ status, search, page, limit }) => 
     transactions: docs.map((tx) => ({
       id: tx._id?.toString() || tx.id,
       transactionId: tx.transactionId,
-      orderNumber: tx.order?.orderNumber || tx.orderNumber || "N/A",
+      checkoutGroupId: tx.checkoutGroupId,
+      orderNumbers: Array.isArray(tx.orders)
+        ? tx.orders.map((o) => o?.orderNumber).filter(Boolean)
+        : [],
       customerName: tx.customer?.name || "Customer",
       customerEmail: tx.customer?.email || "",
+      paymentMethod: tx.paymentMethod,
       amount: tx.amount,
-      status: tx.status,
-      paidAt: tx.paidAt || tx.createdAt,
+      currency: tx.currency || "BDT",
+      paymentStatus: tx.paymentStatus,
+      paidAt: tx.paidAt || null,
+      createdAt: tx.createdAt,
     })),
     pagination: {
       currentPage: safePage,
@@ -599,6 +618,7 @@ export const listAdminTransactions = async ({ status, search, page, limit }) => 
       limit,
     },
     moduleReady: true,
+    refundSupported: false,
   };
 };
 

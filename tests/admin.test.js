@@ -6,6 +6,7 @@ import adminRoutes from "../src/routes/admin.routes.js";
 import { errorMiddleware } from "../src/middlewares/error.middleware.js";
 import { Product } from "../src/models/Product.js";
 import { Order } from "../src/models/Order.js";
+import { Payment } from "../src/models/Payment.js";
 import { Store } from "../src/models/Store.js";
 import { User } from "../src/models/User.js";
 import { env } from "../src/config/env.js";
@@ -158,11 +159,12 @@ describe("GreenBasket Step 4 — Admin Dashboard APIs & RBAC", () => {
   });
 
   describe("2. Overview aggregation logic (mocked Mongoose aggregations)", () => {
-    it("aggregates user roles, stores, products, orders, and reports pending Payment module honestly", async () => {
+    it("aggregates user roles, stores, products, orders, and paid payment revenue", async () => {
       const origUserAgg = User.aggregate;
       const origStoreAgg = Store.aggregate;
       const origProductAgg = Product.aggregate;
       const origOrderAgg = Order.aggregate;
+      const origPaymentAgg = Payment.aggregate;
 
       let productAggCalls = 0;
       User.aggregate = async () => [
@@ -187,6 +189,7 @@ describe("GreenBasket Step 4 — Admin Dashboard APIs & RBAC", () => {
       Order.aggregate = async () => [
         { totalOrders: 15, pendingOrders: 4, deliveredOrders: 9 },
       ];
+      Payment.aggregate = async () => [{ totalRevenue: 4250 }];
 
       try {
         const overview = await getAdminOverviewStats();
@@ -198,17 +201,18 @@ describe("GreenBasket Step 4 — Admin Dashboard APIs & RBAC", () => {
         assert.equal(overview.metrics.totalProducts, 40);
         assert.equal(overview.metrics.availableProducts, 35);
         assert.equal(overview.modules.ordersReady, true);
-        assert.equal(overview.modules.paymentsReady, false);
+        assert.equal(overview.modules.paymentsReady, true);
         assert.equal(overview.metrics.totalOrders, 15);
         assert.equal(overview.metrics.pendingOrders, 4);
         assert.equal(overview.metrics.deliveredOrders, 9);
-        assert.equal(overview.metrics.totalRevenue, null);
+        assert.equal(overview.metrics.totalRevenue, 4250);
         assert.equal(overview.charts.productsByCategory.length, 2);
       } finally {
         User.aggregate = origUserAgg;
         Store.aggregate = origStoreAgg;
         Product.aggregate = origProductAgg;
         Order.aggregate = origOrderAgg;
+        Payment.aggregate = origPaymentAgg;
       }
     });
   });
@@ -477,50 +481,51 @@ describe("GreenBasket Step 4 — Admin Dashboard APIs & RBAC", () => {
       }
     });
 
-    it("handles transactions filtering safely before and when Payment model exists", async () => {
-      const beforeModule = await listAdminTransactions({
-        status: "all",
-        search: "",
-        page: 1,
-        limit: 10,
-      });
-      assert.equal(beforeModule.moduleReady, false);
-      assert.deepEqual(beforeModule.transactions, []);
-
-      // Register a temporary Payment model in memory to verify status filtering logic
+    it("filters transactions by paymentStatus, paymentMethod, and search", async () => {
+      const origCount = Payment.countDocuments;
+      const origFind = Payment.find;
       let capturedFilter = null;
-      mongoose.models.Payment = {
-        countDocuments: async (filter) => {
-          capturedFilter = filter;
-          return 1;
-        },
-        find: () =>
-          createChain([
-            {
-              _id: new mongoose.Types.ObjectId(),
-              transactionId: "TXN-1001",
-              orderNumber: "GB-2026-01",
-              customer: { name: "Nadia", email: "nadia@example.com" },
-              amount: 450,
-              status: "paid",
-              paidAt: new Date("2026-12-16T10:00:00Z"),
-            },
-          ]),
+
+      Payment.countDocuments = async (filter) => {
+        capturedFilter = filter;
+        return 1;
       };
+      Payment.find = () =>
+        createChain([
+          {
+            _id: new mongoose.Types.ObjectId(),
+            transactionId: "GB-SSL-20261217-AABBCCDD",
+            checkoutGroupId: "CHK-20261217-112233",
+            orders: [{ orderNumber: "GB-20261217-01" }],
+            customer: { name: "Nadia", email: "nadia@example.com" },
+            paymentMethod: "sslcommerz",
+            amount: 450,
+            currency: "BDT",
+            paymentStatus: "paid",
+            paidAt: new Date("2026-12-16T10:00:00Z"),
+            createdAt: new Date("2026-12-16T09:59:00Z"),
+          },
+        ]);
 
       try {
         const filtered = await listAdminTransactions({
           status: "paid",
-          search: "TXN-1001",
+          method: "sslcommerz",
+          search: "GB-SSL",
           page: 1,
           limit: 10,
         });
         assert.equal(filtered.moduleReady, true);
-        assert.equal(capturedFilter.status, "paid");
+        assert.equal(capturedFilter.paymentStatus, "paid");
+        assert.equal(capturedFilter.paymentMethod, "sslcommerz");
         assert.equal(filtered.transactions.length, 1);
-        assert.equal(filtered.transactions[0].transactionId, "TXN-1001");
+        assert.equal(
+          filtered.transactions[0].transactionId,
+          "GB-SSL-20261217-AABBCCDD"
+        );
       } finally {
-        delete mongoose.models.Payment;
+        Payment.countDocuments = origCount;
+        Payment.find = origFind;
       }
     });
   });

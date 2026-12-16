@@ -1,4 +1,5 @@
 import {
+  confirmManagerCodCollected,
   createManagerProduct,
   deleteManagerProduct,
   getAssignedStoreDetails,
@@ -124,6 +125,18 @@ export const patchOrderStatus = async (req, res) => {
   res
     .status(200)
     .json(new ApiResponse(200, "Order status updated.", { order }));
+};
+
+export const patchOrderCodCollected = async (req, res) => {
+  const order = await confirmManagerCodCollected(
+    req.storeId,
+    req.validatedParams.id
+  );
+  res
+    .status(200)
+    .json(
+      new ApiResponse(200, "COD payment collection confirmed.", { order })
+    );
 };
 
 export const getProfile = async (req, res) => {
