@@ -8,6 +8,7 @@
     "dev": "node --watch src/server.js",
     "start": "node src/server.js",
     "seed:admin": "node src/scripts/seedAdmin.js",
+    "seed:catalog": "node src/scripts/seedCatalog.js",
     "test": "node --test tests/*.test.js"
   },
   "dependencies": {
