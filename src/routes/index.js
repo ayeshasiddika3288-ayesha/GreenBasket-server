@@ -1,7 +1,9 @@
 import { Router } from "express";
 import adminRoutes from "./admin.routes.js";
 import authRoutes from "./auth.routes.js";
+import cartRoutes from "./cart.routes.js";
 import categoryRoutes from "./category.routes.js";
+import customerRoutes from "./customer.routes.js";
 import healthRoutes from "./health.routes.js";
 import managerRoutes from "./manager.routes.js";
 import productRoutes from "./product.routes.js";
@@ -13,6 +15,8 @@ router.use("/health", healthRoutes);
 router.use("/auth", authRoutes);
 router.use("/admin", adminRoutes);
 router.use("/manager", managerRoutes);
+router.use("/cart", cartRoutes);
+router.use("/customer", customerRoutes);
 router.use("/products", productRoutes);
 router.use("/categories", categoryRoutes);
 router.use("/stores", storeRoutes);

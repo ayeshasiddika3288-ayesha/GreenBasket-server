@@ -35,4 +35,12 @@ export const env = {
     process.env.CLOUDINARY_FOLDER || "greenbasket/products"
   ).trim(),
   lowStockThreshold: parsePort(process.env.LOW_STOCK_THRESHOLD, 10),
+  deliveryChargePerStore: (() => {
+    const val = Number(process.env.DELIVERY_CHARGE_PER_STORE);
+    return Number.isFinite(val) && val >= 0 ? val : 60;
+  })(),
+  freeDeliveryThreshold: (() => {
+    const val = Number(process.env.FREE_DELIVERY_THRESHOLD);
+    return Number.isFinite(val) && val >= 0 ? val : 1000;
+  })(),
 };
