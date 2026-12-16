@@ -11,11 +11,22 @@ export const errorMiddleware = (err, _req, res, _next) => {
 
   if (err instanceof ZodError) {
     statusCode = 400;
-    message = "Validation error";
+    message = err.issues[0]?.message || "Validation error";
     details = err.issues.map((issue) => ({
       path: issue.path.join("."),
       message: issue.message,
     }));
+  } else if (err?.code === 11000) {
+    statusCode = 409;
+    const duplicateField = Object.keys(err.keyPattern || {})[0] || "field";
+    message = `An account or record with this ${duplicateField} already exists.`;
+  } else if (err?.name === "CastError") {
+    statusCode = 400;
+    message = `Invalid ${err.path || "identifier"} format.`;
+  } else if (err?.name === "ValidationError") {
+    statusCode = 400;
+    const firstErr = Object.values(err.errors || {})[0];
+    message = firstErr?.message || "Database validation failed.";
   }
 
   const payload = {

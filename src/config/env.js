@@ -7,9 +7,25 @@ const parsePort = (value, fallback) => {
   return Number.isNaN(parsed) || parsed <= 0 ? fallback : parsed;
 };
 
+const parseBoolean = (value, fallback = false) => {
+  if (value === undefined) return fallback;
+  return String(value).toLowerCase() === "true";
+};
+
 export const env = {
   nodeEnv: process.env.NODE_ENV || "development",
   port: parsePort(process.env.PORT, 5000),
   clientUrl: process.env.CLIENT_URL || "http://localhost:3000",
-  mongodbUri: process.env.MONGODB_URI || "",
+  mongodbUri: (process.env.MONGODB_URI || "").trim(),
+  jwtSecret: (process.env.JWT_SECRET || "").trim(),
+  jwtExpiresIn: process.env.JWT_EXPIRES_IN || "7d",
+  jwtCookieName: process.env.JWT_COOKIE_NAME || "gb_access_token",
+  cookieSecure: parseBoolean(
+    process.env.COOKIE_SECURE,
+    process.env.NODE_ENV === "production"
+  ),
+  googleClientId: (process.env.GOOGLE_CLIENT_ID || "").trim(),
+  adminSeedName: (process.env.ADMIN_SEED_NAME || "GreenBasket Admin").trim(),
+  adminSeedEmail: (process.env.ADMIN_SEED_EMAIL || "").trim().toLowerCase(),
+  adminSeedPassword: process.env.ADMIN_SEED_PASSWORD || "",
 };
