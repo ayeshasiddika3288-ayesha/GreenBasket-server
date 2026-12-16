@@ -15,6 +15,7 @@ const parseBoolean = (value, fallback = false) => {
 export const env = {
   nodeEnv: process.env.NODE_ENV || "development",
   port: parsePort(process.env.PORT, 5000),
+  serverUrl: (process.env.SERVER_URL || "http://localhost:5000").trim(),
   clientUrl: process.env.CLIENT_URL || "http://localhost:3000",
   mongodbUri: (process.env.MONGODB_URI || "").trim(),
   jwtSecret: (process.env.JWT_SECRET || "").trim(),
@@ -43,4 +44,11 @@ export const env = {
     const val = Number(process.env.FREE_DELIVERY_THRESHOLD);
     return Number.isFinite(val) && val >= 0 ? val : 1000;
   })(),
+  sslcommerzStoreId: (process.env.SSLCOMMERZ_STORE_ID || "").trim(),
+  sslcommerzStorePassword: (process.env.SSLCOMMERZ_STORE_PASSWORD || "").trim(),
+  sslcommerzIsLive: parseBoolean(process.env.SSLCOMMERZ_IS_LIVE, false),
+  sslcommerzSuccessUrl: (process.env.SSLCOMMERZ_SUCCESS_URL || "").trim(),
+  sslcommerzFailUrl: (process.env.SSLCOMMERZ_FAIL_URL || "").trim(),
+  sslcommerzCancelUrl: (process.env.SSLCOMMERZ_CANCEL_URL || "").trim(),
+  sslcommerzIpnUrl: (process.env.SSLCOMMERZ_IPN_URL || "").trim(),
 };

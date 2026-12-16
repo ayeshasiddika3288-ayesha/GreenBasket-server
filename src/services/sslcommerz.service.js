@@ -1,0 +1,143 @@
+import { env } from "../config/env.js";
+import { ApiError } from "../utils/ApiError.js";
+
+const getSslcommerzBaseUrl = () =>
+  env.sslcommerzIsLive
+    ? "https://securepay.sslcommerz.com"
+    : "https://sandbox.sslcommerz.com";
+
+export const isSslcommerzConfigured = () =>
+  Boolean(env.sslcommerzStoreId && env.sslcommerzStorePassword);
+
+export const getCallbackUrls = () => {
+  const base = env.serverUrl.replace(/\/+$/, "");
+  return {
+    successUrl:
+      env.sslcommerzSuccessUrl || `${base}/api/payments/sslcommerz/success`,
+    failUrl: env.sslcommerzFailUrl || `${base}/api/payments/sslcommerz/fail`,
+    cancelUrl:
+      env.sslcommerzCancelUrl || `${base}/api/payments/sslcommerz/cancel`,
+    ipnUrl: env.sslcommerzIpnUrl || `${base}/api/payments/sslcommerz/ipn`,
+  };
+};
+
+export const sanitizeProviderMetadata = (raw = {}) => ({
+  status: raw.status || null,
+  valId: raw.val_id || null,
+  bankTranId: raw.bank_tran_id || null,
+  cardBrand: raw.card_brand || null,
+  cardIssuer: raw.card_issuer || null,
+  cardType: raw.card_type || null,
+  storeAmount: raw.store_amount ? Number(raw.store_amount) : null,
+  tranDate: raw.tran_date || null,
+  error: raw.error || raw.failedreason || null,
+});
+
+export const sslcommerzGateway = {
+  async initiateSession({
+    transactionId,
+    amount,
+    currency = "BDT",
+    checkoutGroupId,
+    customer,
+    deliveryInfo,
+    productNames,
+  }) {
+    if (!isSslcommerzConfigured()) {
+      throw new ApiError(
+        503,
+        "SSLCommerz payment gateway is not configured on the server. Please set SSLCOMMERZ_STORE_ID and SSLCOMMERZ_STORE_PASSWORD."
+      );
+    }
+
+    const urls = getCallbackUrls();
+    const formBody = new URLSearchParams({
+      store_id: env.sslcommerzStoreId,
+      store_passwd: env.sslcommerzStorePassword,
+      total_amount: String(Number(amount).toFixed(2)),
+      currency,
+      tran_id: transactionId,
+      success_url: urls.successUrl,
+      fail_url: urls.failUrl,
+      cancel_url: urls.cancelUrl,
+      ipn_url: urls.ipnUrl,
+      shipping_method: "Courier",
+      product_name: (productNames || "GreenBasket Groceries").slice(0, 250),
+      product_category: "Groceries",
+      product_profile: "general",
+      cus_name: deliveryInfo?.recipientName || customer.name || "Customer",
+      cus_email: customer.email || "customer@greenbasket.local",
+      cus_add1: deliveryInfo?.deliveryAddress || "Dhaka",
+      cus_city: "Dhaka",
+      cus_country: "Bangladesh",
+      cus_phone: deliveryInfo?.contactNumber || "01700000000",
+      ship_name: deliveryInfo?.recipientName || customer.name || "Customer",
+      ship_add1: deliveryInfo?.deliveryAddress || "Dhaka",
+      ship_city: "Dhaka",
+      ship_country: "Bangladesh",
+      value_a: checkoutGroupId,
+      value_b: customer._id?.toString?.() || String(customer.id),
+    });
+
+    const response = await fetch(
+      `${getSslcommerzBaseUrl()}/gwprocess/v4/api.php`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded",
+        },
+        body: formBody.toString(),
+      }
+    );
+
+    const data = await response.json().catch(() => null);
+    if (
+      !response.ok ||
+      !data ||
+      data.status !== "SUCCESS" ||
+      !data.GatewayPageURL
+    ) {
+      throw new ApiError(
+        502,
+        data?.failedreason ||
+          "Failed to initialize SSLCommerz payment session."
+      );
+    }
+
+    return {
+      gatewayPageURL: data.GatewayPageURL,
+      sessionKey: data.sessionkey || null,
+    };
+  },
+
+  async validateTransaction(valId) {
+    if (!isSslcommerzConfigured()) {
+      throw new ApiError(
+        503,
+        "SSLCommerz payment gateway is not configured on the server."
+      );
+    }
+
+    const params = new URLSearchParams({
+      val_id: valId,
+      store_id: env.sslcommerzStoreId,
+      store_passwd: env.sslcommerzStorePassword,
+      format: "json",
+    });
+
+    const response = await fetch(
+      `${getSslcommerzBaseUrl()}/validator/api/validationserverAPI.php?${params.toString()}`,
+      { method: "GET" }
+    );
+
+    const data = await response.json().catch(() => null);
+    if (!response.ok || !data) {
+      throw new ApiError(
+        502,
+        "Failed to validate transaction with SSLCommerz."
+      );
+    }
+
+    return data;
+  },
+};
