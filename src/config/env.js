@@ -51,4 +51,12 @@ export const env = {
   sslcommerzFailUrl: (process.env.SSLCOMMERZ_FAIL_URL || "").trim(),
   sslcommerzCancelUrl: (process.env.SSLCOMMERZ_CANCEL_URL || "").trim(),
   sslcommerzIpnUrl: (process.env.SSLCOMMERZ_IPN_URL || "").trim(),
+  geminiApiKey: (process.env.GEMINI_API_KEY || "").trim(),
+  geminiModel: (process.env.GEMINI_MODEL || "gemini-2.5-flash").trim(),
+  geminiMaxOutputTokens: parsePort(process.env.GEMINI_MAX_OUTPUT_TOKENS, 1024),
+  geminiTemperature: (() => {
+    const val = Number(process.env.GEMINI_TEMPERATURE);
+    return Number.isFinite(val) && val >= 0 && val <= 2 ? val : 0.4;
+  })(),
+  geminiTimeoutMs: parsePort(process.env.GEMINI_TIMEOUT_MS, 20000),
 };

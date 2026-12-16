@@ -1,5 +1,6 @@
 import { Router } from "express";
 import adminRoutes from "./admin.routes.js";
+import aiRoutes from "./ai.routes.js";
 import authRoutes from "./auth.routes.js";
 import cartRoutes from "./cart.routes.js";
 import categoryRoutes from "./category.routes.js";
@@ -19,6 +20,7 @@ router.use("/manager", managerRoutes);
 router.use("/cart", cartRoutes);
 router.use("/customer", customerRoutes);
 router.use("/payments", paymentRoutes);
+router.use("/ai", aiRoutes);
 router.use("/products", productRoutes);
 router.use("/categories", categoryRoutes);
 router.use("/stores", storeRoutes);
