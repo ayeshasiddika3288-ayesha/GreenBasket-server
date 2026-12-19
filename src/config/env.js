@@ -12,11 +12,14 @@ const parseBoolean = (value, fallback = false) => {
   return String(value).toLowerCase() === "true";
 };
 
+export const normalizeOriginUrl = (value, fallback) =>
+  (value || fallback).trim().replace(/\/+$/, "");
+
 export const env = {
   nodeEnv: process.env.NODE_ENV || "development",
   port: parsePort(process.env.PORT, 5000),
-  serverUrl: (process.env.SERVER_URL || "http://localhost:5000").trim(),
-  clientUrl: process.env.CLIENT_URL || "http://localhost:3000",
+  serverUrl: normalizeOriginUrl(process.env.SERVER_URL, "http://localhost:5000"),
+  clientUrl: normalizeOriginUrl(process.env.CLIENT_URL, "http://localhost:3000"),
   mongodbUri: (process.env.MONGODB_URI || "").trim(),
   jwtSecret: (process.env.JWT_SECRET || "").trim(),
   jwtExpiresIn: process.env.JWT_EXPIRES_IN || "7d",

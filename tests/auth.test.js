@@ -3,7 +3,7 @@ import { after, before, describe, it } from "node:test";
 import express from "express";
 import mongoose from "mongoose";
 import app from "../src/app.js";
-import { env } from "../src/config/env.js";
+import { env, normalizeOriginUrl } from "../src/config/env.js";
 import {
   authenticate,
   authorizeRoles,
@@ -464,6 +464,17 @@ describe("GreenBasket Step 2 — Auth, Security & Models", () => {
         User.findById = origFindById;
         await new Promise((resolve) => rbacServer.close(resolve));
       }
+    });
+
+    it("normalizes CORS client and server origin URLs without trailing slashes", () => {
+      assert.equal(
+        normalizeOriginUrl(" https://greenbasket.vercel.app/// ", "http://localhost:3000"),
+        "https://greenbasket.vercel.app"
+      );
+      assert.equal(
+        normalizeOriginUrl("", "http://localhost:3000"),
+        "http://localhost:3000"
+      );
     });
   });
 });
