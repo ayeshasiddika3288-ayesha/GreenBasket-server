@@ -95,7 +95,7 @@ const SAMPLE_PRODUCTS = [
     name: "Vine-Ripened Red Tomatoes",
     description: "Crisp, juicy farm-fresh tomatoes ideal for salads, curries, and sauces.",
     image:
-      "https://images.unsplash.com/photo-1546470427-e5cc76f21054?auto=format&fit=crop&w=800&q=80",
+      "https://images.unsplash.com/photo-1592924357228-91a4daadcfea?auto=format&fit=crop&w=800&q=80",
     categorySlug: "fresh-vegetables",
     storeSlug: "harvest-valley-market",
     unit: "1 kg",
