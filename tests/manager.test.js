@@ -308,6 +308,10 @@ describe("GreenBasket Step 5 — Store Manager Dashboard APIs & Store Isolation"
         const s = uploadApp.listen(0, () => resolve(s));
       });
 
+      const origCloudName = env.cloudinaryCloudName;
+      const origApiKey = env.cloudinaryApiKey;
+      const origApiSecret = env.cloudinaryApiSecret;
+
       try {
         const form = new FormData();
         form.append(
@@ -324,6 +328,10 @@ describe("GreenBasket Step 5 — Store Manager Dashboard APIs & Store Isolation"
         );
         assert.equal(res.status, 400);
 
+        env.cloudinaryCloudName = "";
+        env.cloudinaryApiKey = "";
+        env.cloudinaryApiSecret = "";
+
         await assert.rejects(
           () =>
             uploadImageToCloudinary({
@@ -333,6 +341,9 @@ describe("GreenBasket Step 5 — Store Manager Dashboard APIs & Store Isolation"
           { statusCode: 503 }
         );
       } finally {
+        env.cloudinaryCloudName = origCloudName;
+        env.cloudinaryApiKey = origApiKey;
+        env.cloudinaryApiSecret = origApiSecret;
         await new Promise((resolve) => server.close(resolve));
       }
     });
