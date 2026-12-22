@@ -26,17 +26,22 @@ const configureCloudinary = () => {
 /**
  * Uploads an image buffer to Cloudinary and returns the secure URL.
  */
-export const uploadImageToCloudinary = async (file) => {
+export const uploadImageToCloudinary = async (file, options = {}) => {
   if (!file || !file.buffer) {
-    throw new ApiError(400, "Product image file is required.");
+    throw new ApiError(400, "Image file is required.");
   }
 
   configureCloudinary();
 
+  const targetFolder =
+    typeof options?.folder === "string" && options.folder.trim()
+      ? options.folder.trim()
+      : env.cloudinaryFolder;
+
   return new Promise((resolve, reject) => {
     const stream = cloudinary.uploader.upload_stream(
       {
-        folder: env.cloudinaryFolder,
+        folder: targetFolder,
         resource_type: "image",
       },
       (error, result) => {

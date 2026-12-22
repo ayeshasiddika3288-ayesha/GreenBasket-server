@@ -7,7 +7,7 @@ import { ApiResponse } from "../utils/ApiResponse.js";
 import { clearAuthCookie, setAuthCookie } from "../utils/cookies.js";
 
 export const register = async (req, res) => {
-  const user = await registerUser(req.validatedBody);
+  const user = await registerUser(req.validatedBody, req.file);
 
   const message =
     user.role === "store_manager"

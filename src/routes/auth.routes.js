@@ -12,6 +12,7 @@ import {
 } from "../middlewares/auth.middleware.js";
 import { requireDatabase } from "../middlewares/dbReady.middleware.js";
 import { authRateLimiter } from "../middlewares/rateLimit.middleware.js";
+import { uploadSingleProfilePhoto } from "../middlewares/upload.middleware.js";
 import { validateBody } from "../middlewares/validate.middleware.js";
 import {
   googleAuthSchema,
@@ -25,6 +26,7 @@ router.post(
   "/register",
   requireDatabase,
   authRateLimiter,
+  uploadSingleProfilePhoto,
   validateBody(registerSchema),
   register
 );

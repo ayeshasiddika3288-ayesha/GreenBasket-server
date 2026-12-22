@@ -11,6 +11,7 @@ import {
   requireAssignedStore,
 } from "../src/middlewares/auth.middleware.js";
 import { errorMiddleware } from "../src/middlewares/error.middleware.js";
+import { uploadSingleProfilePhoto } from "../src/middlewares/upload.middleware.js";
 import { Product } from "../src/models/Product.js";
 import { User } from "../src/models/User.js";
 import { seedInitialAdmin } from "../src/scripts/seedAdmin.js";
@@ -475,6 +476,134 @@ describe("GreenBasket Step 2 — Auth, Security & Models", () => {
         normalizeOriginUrl("", "http://localhost:3000"),
         "http://localhost:3000"
       );
+    });
+  });
+
+  describe("7. Customer registration profile photo upload & validation", () => {
+    it("rejects unsupported MIME types and >5MB files in uploadSingleProfilePhoto", async () => {
+      const uploadApp = express();
+      uploadApp.post("/test-upload", uploadSingleProfilePhoto, (req, res) => {
+        res.status(200).json({ hasFile: Boolean(req.file), name: req.body?.name || "" });
+      });
+      uploadApp.use(errorMiddleware);
+
+      const uploadServer = await new Promise((resolve) => {
+        const s = uploadApp.listen(0, () => resolve(s));
+      });
+
+      try {
+        const uploadUrl = `http://127.0.0.1:${uploadServer.address().port}/test-upload`;
+
+        // Unsupported image format (gif) -> 400
+        const gifForm = new FormData();
+        gifForm.append("name", "Nadia");
+        gifForm.append(
+          "photo",
+          new Blob(["GIF89a"], { type: "image/gif" }),
+          "avatar.gif"
+        );
+        const gifRes = await fetch(uploadUrl, { method: "POST", body: gifForm });
+        assert.equal(gifRes.status, 400);
+
+        // Oversized (> 5 MB) -> 400
+        const bigForm = new FormData();
+        bigForm.append(
+          "photo",
+          new Blob([new Uint8Array(5 * 1024 * 1024 + 128)], {
+            type: "image/jpeg",
+          }),
+          "huge.jpg"
+        );
+        const bigRes = await fetch(uploadUrl, { method: "POST", body: bigForm });
+        assert.equal(bigRes.status, 400);
+
+        // Valid WEBP under 5 MB -> 200
+        const okForm = new FormData();
+        okForm.append("name", "Nadia");
+        okForm.append(
+          "photo",
+          new Blob(["webp-bytes"], { type: "image/webp" }),
+          "avatar.webp"
+        );
+        const okRes = await fetch(uploadUrl, { method: "POST", body: okForm });
+        assert.equal(okRes.status, 200);
+        const okBody = await okRes.json();
+        assert.equal(okBody.hasFile, true);
+        assert.equal(okBody.name, "Nadia");
+      } finally {
+        await new Promise((resolve) => uploadServer.close(resolve));
+      }
+    });
+
+    it("stores Cloudinary URL on registration and fails with 503 when Cloudinary is unconfigured", async () => {
+      const origFindOne = User.findOne;
+      const origCreate = User.create;
+      const origCloudName = env.cloudinaryCloudName;
+      const origCloudKey = env.cloudinaryApiKey;
+      const origCloudSecret = env.cloudinaryApiSecret;
+
+      User.findOne = async () => null;
+      User.create = async (data) => new User(data);
+
+      try {
+        // Unconfigured Cloudinary fails honestly with 503 without creating user
+        env.cloudinaryCloudName = "";
+        env.cloudinaryApiKey = "";
+        env.cloudinaryApiSecret = "";
+
+        await assert.rejects(
+          () =>
+            registerUser(
+              {
+                name: "Photo Customer",
+                email: "photo-cust@example.com",
+                photoURL: "",
+                password: "Password1",
+                role: "customer",
+              },
+              {
+                mimetype: "image/png",
+                buffer: Buffer.from("png-bytes"),
+              }
+            ),
+          { statusCode: 503 }
+        );
+
+        // Mocked Cloudinary uploader stores only resulting secure URL
+        let capturedFolder = null;
+        const created = await registerUser(
+          {
+            name: "Photo Customer",
+            email: "photo-cust@example.com",
+            photoURL: "",
+            password: "Password1",
+            role: "customer",
+          },
+          {
+            mimetype: "image/png",
+            buffer: Buffer.from("png-bytes"),
+          },
+          async (_file, opts) => {
+            capturedFolder = opts?.folder;
+            return {
+              url: "https://res.cloudinary.com/demo/image/upload/v1/greenbasket/profiles/avatar.png",
+              publicId: "greenbasket/profiles/avatar",
+            };
+          }
+        );
+
+        assert.equal(capturedFolder, "greenbasket/profiles");
+        assert.equal(
+          created.photoURL,
+          "https://res.cloudinary.com/demo/image/upload/v1/greenbasket/profiles/avatar.png"
+        );
+      } finally {
+        User.findOne = origFindOne;
+        User.create = origCreate;
+        env.cloudinaryCloudName = origCloudName;
+        env.cloudinaryApiKey = origCloudKey;
+        env.cloudinaryApiSecret = origCloudSecret;
+      }
     });
   });
 });

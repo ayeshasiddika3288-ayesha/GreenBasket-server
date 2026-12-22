@@ -6,6 +6,7 @@ import { Product } from "../models/Product.js";
 import { User } from "../models/User.js";
 import { ApiError } from "../utils/ApiError.js";
 import { calculateStoreDeliveryCharge } from "./cart.service.js";
+import { uploadImageToCloudinary } from "./cloudinary.service.js";
 
 const escapeRegex = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
@@ -552,14 +553,27 @@ export const cancelCustomerOrder = async (customerId, orderId) => {
   return formatOrderDTO(updated.toObject());
 };
 
-export const updateCustomerProfile = async (customerId, updates) => {
+export const updateCustomerProfile = async (
+  customerId,
+  updates,
+  photoFile = null,
+  photoUploader = uploadImageToCloudinary
+) => {
   const user = await User.findById(customerId);
   if (!user || user.role !== "customer") {
     throw new ApiError(404, "Customer account not found.");
   }
 
   if (updates.name !== undefined) user.name = updates.name;
-  if (updates.photoURL !== undefined) user.photoURL = updates.photoURL;
+
+  if (photoFile) {
+    const uploaded = await photoUploader(photoFile, {
+      folder: "greenbasket/profiles",
+    });
+    user.photoURL = uploaded.url;
+  } else if (updates.photoURL !== undefined) {
+    user.photoURL = updates.photoURL;
+  }
 
   await user.save();
   return user.toSafeObject();

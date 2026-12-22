@@ -61,7 +61,7 @@ export const customerOrdersQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(50).optional().default(10),
 });
 
-export const updateCustomerProfileSchema = z
+export const updateCustomerProfileFieldsSchema = z
   .object({
     name: z
       .string()
@@ -71,7 +71,11 @@ export const updateCustomerProfileSchema = z
       .optional(),
     photoURL: optionalUrlSchema.optional(),
   })
-  .strict()
-  .refine((data) => data.name !== undefined || data.photoURL !== undefined, {
+  .strict();
+
+export const updateCustomerProfileSchema = updateCustomerProfileFieldsSchema.refine(
+  (data) => data.name !== undefined || data.photoURL !== undefined,
+  {
     message: "At least one updatable field (name or photoURL) is required.",
-  });
+  }
+);

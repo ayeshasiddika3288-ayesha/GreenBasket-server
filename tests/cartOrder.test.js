@@ -24,6 +24,7 @@ import {
   cancelCustomerOrder,
   checkoutCustomerCart,
   getCustomerOrderById,
+  updateCustomerProfile,
 } from "../src/services/order.service.js";
 import { signAccessToken } from "../src/utils/jwt.js";
 import { addCartItemSchema } from "../src/validators/cart.validator.js";
@@ -727,6 +728,74 @@ describe("GreenBasket Step 6 — Customer Dashboard, Persistent Cart & Multi-Sto
           assignedStore: new mongoose.Types.ObjectId().toString(),
         })
       );
+    });
+
+    it("updates customer profile photo via Cloudinary, allows reset, and fails 503 if unconfigured", async () => {
+      const origFindById = User.findById;
+      const origCloudName = env.cloudinaryCloudName;
+      const origCloudKey = env.cloudinaryApiKey;
+      const origCloudSecret = env.cloudinaryApiSecret;
+
+      const customerDoc = new User({
+        name: "Ayesha",
+        email: "ayesha-profile@example.com",
+        role: "customer",
+        status: "active",
+        photoURL: "https://example.com/old.jpg",
+      });
+      customerDoc.save = async () => customerDoc;
+
+      User.findById = async () => customerDoc;
+
+      try {
+        env.cloudinaryCloudName = "";
+        env.cloudinaryApiKey = "";
+        env.cloudinaryApiSecret = "";
+
+        await assert.rejects(
+          () =>
+            updateCustomerProfile(
+              customerDoc._id.toString(),
+              { name: "Ayesha" },
+              {
+                mimetype: "image/jpeg",
+                buffer: Buffer.from("jpg-bytes"),
+              }
+            ),
+          { statusCode: 503 }
+        );
+        assert.equal(customerDoc.photoURL, "https://example.com/old.jpg");
+
+        // Successful upload updates photoURL to Cloudinary URL
+        const updated = await updateCustomerProfile(
+          customerDoc._id.toString(),
+          { name: "Ayesha Rahman" },
+          {
+            mimetype: "image/jpeg",
+            buffer: Buffer.from("jpg-bytes"),
+          },
+          async () => ({
+            url: "https://res.cloudinary.com/demo/image/upload/v1/greenbasket/profiles/new.jpg",
+            publicId: "greenbasket/profiles/new",
+          })
+        );
+        assert.equal(updated.name, "Ayesha Rahman");
+        assert.equal(
+          updated.photoURL,
+          "https://res.cloudinary.com/demo/image/upload/v1/greenbasket/profiles/new.jpg"
+        );
+
+        // Removing / resetting photo clears photoURL to empty string
+        const reset = await updateCustomerProfile(customerDoc._id.toString(), {
+          photoURL: "",
+        });
+        assert.equal(reset.photoURL, "");
+      } finally {
+        User.findById = origFindById;
+        env.cloudinaryCloudName = origCloudName;
+        env.cloudinaryApiKey = origCloudKey;
+        env.cloudinaryApiSecret = origCloudSecret;
+      }
     });
   });
 });

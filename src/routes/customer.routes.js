@@ -14,6 +14,7 @@ import {
   requireActiveAccount,
 } from "../middlewares/auth.middleware.js";
 import { requireDatabase } from "../middlewares/dbReady.middleware.js";
+import { uploadSingleProfilePhoto } from "../middlewares/upload.middleware.js";
 import {
   validateBody,
   validateParams,
@@ -23,7 +24,7 @@ import { objectIdParamSchema } from "../validators/catalog.validator.js";
 import {
   checkoutSchema,
   customerOrdersQuerySchema,
-  updateCustomerProfileSchema,
+  updateCustomerProfileFieldsSchema,
 } from "../validators/customer.validator.js";
 
 const router = Router();
@@ -51,7 +52,8 @@ router.patch(
 router.get("/profile", getProfile);
 router.patch(
   "/profile",
-  validateBody(updateCustomerProfileSchema),
+  uploadSingleProfilePhoto,
+  validateBody(updateCustomerProfileFieldsSchema),
   patchProfile
 );
 

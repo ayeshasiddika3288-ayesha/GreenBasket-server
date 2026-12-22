@@ -6,6 +6,7 @@ import {
   listCustomerOrders,
   updateCustomerProfile,
 } from "../services/order.service.js";
+import { ApiError } from "../utils/ApiError.js";
 import { ApiResponse } from "../utils/ApiResponse.js";
 
 export const getOverview = async (req, res) => {
@@ -64,9 +65,21 @@ export const getProfile = (req, res) => {
 };
 
 export const patchProfile = async (req, res) => {
+  if (
+    !req.file &&
+    req.validatedBody.name === undefined &&
+    req.validatedBody.photoURL === undefined
+  ) {
+    throw new ApiError(
+      400,
+      "At least one updatable field (name, photoURL, or photo file) is required."
+    );
+  }
+
   const profile = await updateCustomerProfile(
     req.user._id.toString(),
-    req.validatedBody
+    req.validatedBody,
+    req.file
   );
   res
     .status(200)

@@ -2,6 +2,7 @@ import { User } from "../models/User.js";
 import { ApiError } from "../utils/ApiError.js";
 import { signAccessToken } from "../utils/jwt.js";
 import { hashPassword, verifyPassword } from "../utils/password.js";
+import { uploadImageToCloudinary } from "./cloudinary.service.js";
 import { verifyGoogleIdToken } from "./googleAuth.service.js";
 
 const assertAccountCanSignIn = (user) => {
@@ -19,7 +20,11 @@ const assertAccountCanSignIn = (user) => {
   }
 };
 
-export const registerUser = async ({ name, email, photoURL, password, role }) => {
+export const registerUser = async (
+  { name, email, photoURL, password, role },
+  photoFile = null,
+  photoUploader = uploadImageToCloudinary
+) => {
   if (role === "admin") {
     throw new ApiError(403, "Public registration as Admin is not permitted.");
   }
@@ -30,13 +35,21 @@ export const registerUser = async ({ name, email, photoURL, password, role }) =>
     throw new ApiError(409, "An account with this email already exists.");
   }
 
+  let resolvedPhotoURL = photoURL || "";
+  if (photoFile) {
+    const uploaded = await photoUploader(photoFile, {
+      folder: "greenbasket/profiles",
+    });
+    resolvedPhotoURL = uploaded.url;
+  }
+
   const passwordHash = await hashPassword(password);
   const initialStatus = role === "store_manager" ? "pending" : "active";
 
   const user = await User.create({
     name,
     email: normalizedEmail,
-    photoURL: photoURL || "",
+    photoURL: resolvedPhotoURL,
     passwordHash,
     role,
     status: initialStatus,
