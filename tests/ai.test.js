@@ -738,28 +738,130 @@ describe("GreenBasket Step 8 — Gemini AI Grocery Shopping Assistant", () => {
           errorLogs.some((l) => l.includes('"model":"gemini-3.5-flash-lite"'))
         );
 
-        // 5. Non-503 error (e.g. 429 quota or 401/403/404) must NOT trigger fallback
-        const non503Calls = [];
+        // 5. Non-503 errors (401, 403, 404, 429) must NOT trigger retry or fallback
+        for (const [status, message] of [
+          [401, "Invalid API key"],
+          [403, "Permission denied on model"],
+          [404, "models/missing is not found"],
+          [429, "Quota exceeded: RESOURCE_EXHAUSTED"],
+        ]) {
+          const nonEligibleCalls = [];
+          await assert.rejects(
+            () =>
+              geminiGateway.generateGroceryAdvice({
+                systemInstruction: "GreenBasket rules",
+                contents: [{ role: "user", parts: [{ text: "Suggest tea" }] }],
+                retryDelayMs: 0,
+                client: {
+                  models: {
+                    async generateContent(req) {
+                      nonEligibleCalls.push(req.model);
+                      const err = new Error(message);
+                      err.status = status;
+                      throw err;
+                    },
+                  },
+                },
+              }),
+            { statusCode: status === 429 ? 429 : 503 }
+          );
+          assert.deepEqual(nonEligibleCalls, [env.geminiModel]);
+        }
+
+        // 6. Primary attempt timeout triggers fallback with a fresh, non-aborted AbortSignal
+        const timeoutFallbackCalls = [];
+        const capturedSignals = [];
+        let fallbackInitialAbortState = null;
+
+        const timeoutFallbackRes = await geminiGateway.generateGroceryAdvice({
+          systemInstruction: "GreenBasket rules",
+          contents: [{ role: "user", parts: [{ text: "Suggest vegetables" }] }],
+          retryDelayMs: 0,
+          totalTimeoutMs: 350,
+          attemptTimeoutMs: 40,
+          client: {
+            models: {
+              async generateContent(req) {
+                timeoutFallbackCalls.push(req.model);
+                const signal = req.config.abortSignal;
+                capturedSignals.push(signal);
+
+                if (req.model === env.geminiModel) {
+                  return new Promise((_resolve, reject) => {
+                    signal.addEventListener("abort", () => {
+                      const err = new Error("This operation was aborted");
+                      err.name = "AbortError";
+                      reject(err);
+                    });
+                  });
+                }
+
+                fallbackInitialAbortState = signal.aborted;
+                return {
+                  text: JSON.stringify({
+                    reply: "Fresh spinach and carrots are available.",
+                    recommendedProductIds: ["p4"],
+                  }),
+                };
+              },
+            },
+          },
+        });
+
+        assert.deepEqual(timeoutFallbackCalls, [
+          env.geminiModel,
+          "gemini-3.5-flash-lite",
+        ]);
+        assert.equal(capturedSignals[0].aborted, true);
+        assert.equal(fallbackInitialAbortState, false);
+        assert.notEqual(capturedSignals[0], capturedSignals[1]);
+        assert.equal(
+          timeoutFallbackRes.reply,
+          "Fresh spinach and carrots are available."
+        );
+        assert.ok(
+          warnLogs.some(
+            (l) =>
+              l.includes("[gemini] model fallback") &&
+              l.includes('"reason":"primary_attempt_timeout"')
+          )
+        );
+
+        // 7. Overall deadline expires across attempts -> stops further attempts and returns 504
+        const overallTimeoutCalls = [];
         await assert.rejects(
           () =>
             geminiGateway.generateGroceryAdvice({
               systemInstruction: "GreenBasket rules",
-              contents: [{ role: "user", parts: [{ text: "Suggest tea" }] }],
-              retryDelayMs: 0,
+              contents: [{ role: "user", parts: [{ text: "Suggest oranges" }] }],
+              retryDelayMs: 10,
+              totalTimeoutMs: 90,
+              attemptTimeoutMs: 50,
               client: {
                 models: {
                   async generateContent(req) {
-                    non503Calls.push(req.model);
-                    const err = new Error("Quota exceeded: RESOURCE_EXHAUSTED");
-                    err.status = 429;
-                    throw err;
+                    overallTimeoutCalls.push(req.model);
+                    const signal = req.config.abortSignal;
+                    return new Promise((_resolve, reject) => {
+                      signal.addEventListener("abort", () => {
+                        const err = new Error("This operation was aborted");
+                        err.name = "AbortError";
+                        reject(err);
+                      });
+                    });
                   },
                 },
               },
             }),
-          { statusCode: 429 }
+          {
+            statusCode: 504,
+            message: "The AI grocery assistant timed out.",
+          }
         );
-        assert.deepEqual(non503Calls, [env.geminiModel]);
+        assert.deepEqual(overallTimeoutCalls, [
+          env.geminiModel,
+          "gemini-3.5-flash-lite",
+        ]);
       } finally {
         console.info = origConsoleInfo;
         console.warn = origConsoleWarn;

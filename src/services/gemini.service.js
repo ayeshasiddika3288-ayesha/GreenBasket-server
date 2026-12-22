@@ -5,6 +5,7 @@ import { ApiError } from "../utils/ApiError.js";
 export const FALLBACK_GEMINI_MODEL = "gemini-3.5-flash-lite";
 const MAX_TRANSIENT_RETRIES_PER_MODEL = 1;
 const DEFAULT_RETRY_DELAY_MS = 350;
+const DEFAULT_ATTEMPT_TIMEOUT_MS = 8000;
 
 export const isGeminiConfigured = () => Boolean(env.geminiApiKey);
 
@@ -185,6 +186,19 @@ const isTransientUnavailableError = (error) => {
 
 const sleepMs = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+class AttemptTimeoutError extends Error {
+  constructor(message = "The AI model attempt timed out.") {
+    super(message);
+    this.name = "AttemptTimeoutError";
+  }
+}
+
+const isAttemptTimeoutError = (error) =>
+  error instanceof AttemptTimeoutError || error?.name === "AbortError";
+
+const createOverallTimeoutError = () =>
+  new ApiError(504, "The AI grocery assistant timed out.");
+
 const parseStructuredResponse = (rawText) => {
   if (!rawText || typeof rawText !== "string") {
     throw new ApiError(
@@ -211,42 +225,116 @@ const parseStructuredResponse = (rawText) => {
   };
 };
 
+const invokeAttemptWithTimeout = async ({
+  client,
+  modelName,
+  contents,
+  baseConfig,
+  attemptTimeoutMs,
+}) => {
+  if (attemptTimeoutMs <= 0) {
+    throw createOverallTimeoutError();
+  }
+
+  const attemptController = new AbortController();
+  let attemptTimeoutHandle = null;
+  let attemptTimedOut = false;
+
+  const attemptTimeoutPromise = new Promise((_, reject) => {
+    attemptTimeoutHandle = setTimeout(() => {
+      attemptTimedOut = true;
+      attemptController.abort();
+      reject(new AttemptTimeoutError());
+    }, attemptTimeoutMs);
+  });
+
+  const generationPromise = Promise.resolve().then(() =>
+    client.models.generateContent({
+      model: modelName,
+      contents,
+      config: {
+        ...baseConfig,
+        abortSignal: attemptController.signal,
+      },
+    })
+  );
+
+  // Prevent unhandled rejection if attemptTimeoutPromise settles first.
+  generationPromise.catch(() => {});
+
+  try {
+    return await Promise.race([generationPromise, attemptTimeoutPromise]);
+  } catch (error) {
+    if (attemptTimedOut || error?.name === "AbortError") {
+      throw new AttemptTimeoutError();
+    }
+    throw error;
+  } finally {
+    if (attemptTimeoutHandle) {
+      clearTimeout(attemptTimeoutHandle);
+    }
+  }
+};
+
 const executeModelWithBoundedRetry = async ({
   client,
   modelName,
   contents,
-  requestConfig,
+  baseConfig,
   retryDelayMs,
-  isTimedOut,
+  attemptTimeoutMs,
+  deadline,
+  reservedBudgetMs = 0,
 }) => {
+  const minUsefulRetryMs = Math.min(1000, Math.floor(attemptTimeoutMs * 0.5));
   let lastError = null;
 
   for (let attempt = 0; attempt <= MAX_TRANSIENT_RETRIES_PER_MODEL; attempt += 1) {
-    if (isTimedOut()) {
-      throw new ApiError(504, "The AI grocery assistant timed out.");
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) {
+      throw createOverallTimeoutError();
     }
 
     if (attempt > 0) {
+      const waitMs = Math.min(retryDelayMs, remainingMs);
+      const availableAfterWait = remainingMs - waitMs - reservedBudgetMs;
+      if (availableAfterWait < minUsefulRetryMs) {
+        throw lastError;
+      }
+
       console.info(
         `[gemini] transient retry ${JSON.stringify({
           model: modelName,
           attempt,
-          delayMs: retryDelayMs,
+          delayMs: waitMs,
         })}`
       );
-      if (retryDelayMs > 0) {
-        await sleepMs(retryDelayMs);
+      if (waitMs > 0) {
+        await sleepMs(waitMs);
       }
-      if (isTimedOut()) {
-        throw new ApiError(504, "The AI grocery assistant timed out.");
+      if (deadline - Date.now() <= 0) {
+        throw createOverallTimeoutError();
       }
     }
 
+    const postWaitRemainingMs = deadline - Date.now();
+    const usableBudgetMs =
+      attempt > 0
+        ? Math.max(0, postWaitRemainingMs - reservedBudgetMs)
+        : postWaitRemainingMs;
+    const effectiveAttemptTimeoutMs = Math.min(attemptTimeoutMs, usableBudgetMs);
+
+    if (effectiveAttemptTimeoutMs <= 0) {
+      throw lastError || createOverallTimeoutError();
+    }
+
     try {
-      const response = await client.models.generateContent({
-        model: modelName,
+      const response = await invokeAttemptWithTimeout({
+        client,
+        modelName,
         contents,
-        config: requestConfig,
+        baseConfig,
+        attemptTimeoutMs: effectiveAttemptTimeoutMs,
       });
 
       return {
@@ -255,10 +343,16 @@ const executeModelWithBoundedRetry = async ({
       };
     } catch (error) {
       lastError = error;
+
+      if (deadline - Date.now() <= 0) {
+        throw createOverallTimeoutError();
+      }
+
       const canRetry =
         isTransientUnavailableError(error) &&
         attempt < MAX_TRANSIENT_RETRIES_PER_MODEL &&
-        !isTimedOut();
+        deadline - Date.now() - retryDelayMs - reservedBudgetMs >=
+          minUsefulRetryMs;
 
       if (!canRetry) {
         throw error;
@@ -275,109 +369,128 @@ export const geminiGateway = {
     contents,
     client: clientOverride,
     retryDelayMs = DEFAULT_RETRY_DELAY_MS,
+    totalTimeoutMs = env.geminiTimeoutMs,
+    attemptTimeoutMs = DEFAULT_ATTEMPT_TIMEOUT_MS,
   }) {
     const client = clientOverride || getGeminiClient();
-    const controller = new AbortController();
-    let timeoutHandle = null;
-    let timedOut = false;
+    const deadline = Date.now() + totalTimeoutMs;
 
-    const timeoutPromise = new Promise((_, reject) => {
-      timeoutHandle = setTimeout(() => {
-        timedOut = true;
-        controller.abort();
-        reject(new ApiError(504, "The AI grocery assistant timed out."));
-      }, env.geminiTimeoutMs);
-    });
-
-    const requestConfig = {
+    const baseConfig = {
       systemInstruction,
       maxOutputTokens: env.geminiMaxOutputTokens,
       temperature: env.geminiTemperature,
       responseMimeType: "application/json",
       responseSchema: ASSISTANT_RESPONSE_SCHEMA,
-      abortSignal: controller.signal,
     };
 
     const primaryModel = env.geminiModel;
     const fallbackModel = FALLBACK_GEMINI_MODEL;
+    const hasFallback = Boolean(fallbackModel && fallbackModel !== primaryModel);
+    const perAttemptCapMs = Math.min(attemptTimeoutMs, totalTimeoutMs);
+    const reservedFallbackBudgetMs = hasFallback
+      ? Math.min(perAttemptCapMs, Math.floor(totalTimeoutMs * 0.4))
+      : 0;
 
-    const runWithFallback = async () => {
+    try {
+      const primaryResult = await executeModelWithBoundedRetry({
+        client,
+        modelName: primaryModel,
+        contents,
+        baseConfig,
+        retryDelayMs,
+        attemptTimeoutMs: perAttemptCapMs,
+        deadline,
+        reservedBudgetMs: reservedFallbackBudgetMs,
+      });
+
+      console.info(
+        `[gemini] generation succeeded ${JSON.stringify({
+          model: primaryModel,
+          fallbackUsed: false,
+          attempts: primaryResult.attempts,
+        })}`
+      );
+
+      return primaryResult.parsed;
+    } catch (primaryError) {
+      if (primaryError instanceof ApiError && primaryError.statusCode === 504) {
+        throw primaryError;
+      }
+
+      const remainingAfterPrimary = deadline - Date.now();
+      if (remainingAfterPrimary <= 0) {
+        throw createOverallTimeoutError();
+      }
+
+      const primaryTimedOut = isAttemptTimeoutError(primaryError);
+      const primaryTransient503 = isTransientUnavailableError(primaryError);
+      const shouldFallback =
+        hasFallback && (primaryTimedOut || primaryTransient503);
+
+      if (!shouldFallback) {
+        if (primaryTimedOut) {
+          throw createOverallTimeoutError();
+        }
+        throw mapProviderError(primaryError, primaryModel);
+      }
+
+      console.warn(
+        `[gemini] model fallback ${JSON.stringify({
+          primaryModel,
+          fallbackModel,
+          status: primaryTimedOut
+            ? 504
+            : (extractProviderStatus(primaryError) ?? 503),
+          reason: primaryTimedOut
+            ? "primary_attempt_timeout"
+            : "transient_503_unavailable",
+        })}`
+      );
+
+      const fallbackWaitMs = Math.min(
+        retryDelayMs,
+        Math.max(0, deadline - Date.now())
+      );
+      if (fallbackWaitMs > 0 && deadline - Date.now() > fallbackWaitMs) {
+        await sleepMs(fallbackWaitMs);
+      }
+
+      if (deadline - Date.now() <= 0) {
+        throw createOverallTimeoutError();
+      }
+
       try {
-        const primaryResult = await executeModelWithBoundedRetry({
+        const fallbackResult = await executeModelWithBoundedRetry({
           client,
-          modelName: primaryModel,
+          modelName: fallbackModel,
           contents,
-          requestConfig,
+          baseConfig,
           retryDelayMs,
-          isTimedOut: () => timedOut,
+          attemptTimeoutMs: perAttemptCapMs,
+          deadline,
+          reservedBudgetMs: 0,
         });
 
         console.info(
           `[gemini] generation succeeded ${JSON.stringify({
-            model: primaryModel,
-            fallbackUsed: false,
-            attempts: primaryResult.attempts,
+            model: fallbackModel,
+            fallbackUsed: true,
+            attempts: fallbackResult.attempts,
           })}`
         );
 
-        return primaryResult.parsed;
-      } catch (primaryError) {
-        const shouldFallback =
-          !timedOut &&
-          isTransientUnavailableError(primaryError) &&
-          Boolean(fallbackModel) &&
-          fallbackModel !== primaryModel;
-
-        if (!shouldFallback) {
-          throw mapProviderError(primaryError, primaryModel);
+        return fallbackResult.parsed;
+      } catch (fallbackError) {
+        if (
+          isAttemptTimeoutError(fallbackError) ||
+          (fallbackError instanceof ApiError &&
+            fallbackError.statusCode === 504) ||
+          deadline - Date.now() <= 0
+        ) {
+          throw createOverallTimeoutError();
         }
-
-        console.warn(
-          `[gemini] model fallback ${JSON.stringify({
-            primaryModel,
-            fallbackModel,
-            status: extractProviderStatus(primaryError) ?? 503,
-            reason: "transient_503_unavailable",
-          })}`
-        );
-
-        if (retryDelayMs > 0) {
-          await sleepMs(retryDelayMs);
-        }
-
-        if (timedOut) {
-          throw new ApiError(504, "The AI grocery assistant timed out.");
-        }
-
-        try {
-          const fallbackResult = await executeModelWithBoundedRetry({
-            client,
-            modelName: fallbackModel,
-            contents,
-            requestConfig,
-            retryDelayMs,
-            isTimedOut: () => timedOut,
-          });
-
-          console.info(
-            `[gemini] generation succeeded ${JSON.stringify({
-              model: fallbackModel,
-              fallbackUsed: true,
-              attempts: fallbackResult.attempts,
-            })}`
-          );
-
-          return fallbackResult.parsed;
-        } catch (fallbackError) {
-          throw mapProviderError(fallbackError, fallbackModel);
-        }
+        throw mapProviderError(fallbackError, fallbackModel);
       }
-    };
-
-    try {
-      return await Promise.race([runWithFallback(), timeoutPromise]);
-    } finally {
-      if (timeoutHandle) clearTimeout(timeoutHandle);
     }
   },
 };
