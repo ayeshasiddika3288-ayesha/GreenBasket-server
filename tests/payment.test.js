@@ -531,6 +531,157 @@ describe("GreenBasket Step 7 — Payment Integration (SSLCommerz + COD)", () => 
         env.serverUrl = origServerUrl;
       }
     });
+
+    it("logs jsonType, jsonKeys, normalized sslStatus, and allowlisted safeErrorMeta on valid JSON failures including null and array without leaking values", async () => {
+      const origFetch = global.fetch;
+      const origConsoleError = console.error;
+      const origStoreId = env.sslcommerzStoreId;
+      const origStorePassword = env.sslcommerzStorePassword;
+      const origIsLive = env.sslcommerzIsLive;
+      const origServerUrl = env.serverUrl;
+
+      const errorLogs = [];
+      console.error = (...args) => errorLogs.push(args.join(" "));
+
+      env.sslcommerzStoreId = "store@id";
+      env.sslcommerzStorePassword = "pw@secret!123";
+      env.sslcommerzIsLive = false;
+      env.serverUrl = "https://greenbasket-server-vhxb.onrender.com";
+
+      const samplePayload = {
+        transactionId: "GB-SSL-JSON-META-1",
+        amount: 295,
+        currency: "BDT",
+        checkoutGroupId: "CHK-JSON-META-1",
+        customer: {
+          _id: new mongoose.Types.ObjectId(),
+          name: "Nadia Karim",
+          email: "nadia@example.com",
+        },
+        deliveryInfo: {
+          recipientName: "Nadia Karim",
+          contactNumber: "+8801700000000",
+          deliveryAddress: "House 12, Road 4, Dhaka",
+          postcode: "1205",
+        },
+        productNames: "Fresh Apples",
+      };
+
+      try {
+        // 1. Object JSON failure with numeric status, allowlisted error metadata, URI-encoded secret, and sensitive keys
+        const encodedPw = encodeURIComponent("pw@secret!123");
+        global.fetch = async () =>
+          new Response(
+            JSON.stringify({
+              status: 0,
+              code: 4012,
+              error: `Bad request with ${encodedPw}`,
+              message:
+                'Echo {"sessionkey":"SESS-LEAK","GatewayPageURL":"https://evil.test/gw","tran_id":"GB-SSL-JSON-META-1"}',
+              sessionkey: "SESS-RAW-999",
+              GatewayPageURL: "https://sandbox.sslcommerz.com/private-url",
+              cus_email: "nadia@example.com",
+              store_passwd: "pw@secret!123",
+              desc: "Sensitive arbitrary array/string value",
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          );
+
+        await assert.rejects(
+          () => sslcommerzGateway.initiateSession(samplePayload),
+          {
+            statusCode: 502,
+            message: "Failed to initialize SSLCommerz payment session.",
+          }
+        );
+
+        const objMeta = JSON.parse(
+          errorLogs[0].replace("[sslcommerz] initiateSession failed ", "")
+        );
+        assert.equal(objMeta.httpStatus, 200);
+        assert.equal(objMeta.sslStatus, "0");
+        assert.equal(objMeta.failedreason, null);
+        assert.equal(objMeta.jsonType, "object");
+        assert.deepEqual(objMeta.jsonKeys, [
+          "status",
+          "code",
+          "error",
+          "message",
+          "sessionkey",
+          "GatewayPageURL",
+          "cus_email",
+          "store_passwd",
+          "desc",
+        ]);
+        assert.equal(objMeta.safeErrorMeta.code, "4012");
+        assert.equal(objMeta.safeErrorMeta.error, "Bad request with [REDACTED]");
+        assert.equal(
+          objMeta.safeErrorMeta.message.includes("SESS-LEAK"),
+          false
+        );
+        assert.equal(
+          objMeta.safeErrorMeta.message.includes("https://evil.test/gw"),
+          false
+        );
+        assert.equal("responseSnippet" in objMeta, false);
+        assert.equal(errorLogs[0].includes("SESS-RAW-999"), false);
+        assert.equal(errorLogs[0].includes("private-url"), false);
+        assert.equal(errorLogs[0].includes("nadia@example.com"), false);
+        assert.equal(errorLogs[0].includes(encodedPw), false);
+        assert.equal(errorLogs[0].includes("Sensitive arbitrary"), false);
+
+        // 2. Valid JSON null body
+        global.fetch = async () =>
+          new Response("null", {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+
+        await assert.rejects(
+          () => sslcommerzGateway.initiateSession(samplePayload),
+          {
+            statusCode: 502,
+            message: "Failed to initialize SSLCommerz payment session.",
+          }
+        );
+        const nullMeta = JSON.parse(
+          errorLogs[1].replace("[sslcommerz] initiateSession failed ", "")
+        );
+        assert.equal(nullMeta.jsonType, "null");
+        assert.equal(nullMeta.jsonKeys, null);
+        assert.equal(nullMeta.sslStatus, null);
+        assert.equal("responseSnippet" in nullMeta, false);
+
+        // 3. Valid JSON array body
+        global.fetch = async () =>
+          new Response('["unexpected-array-secret"]', {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+
+        await assert.rejects(
+          () => sslcommerzGateway.initiateSession(samplePayload),
+          {
+            statusCode: 502,
+            message: "Failed to initialize SSLCommerz payment session.",
+          }
+        );
+        const arrayMeta = JSON.parse(
+          errorLogs[2].replace("[sslcommerz] initiateSession failed ", "")
+        );
+        assert.equal(arrayMeta.jsonType, "array");
+        assert.equal(arrayMeta.jsonKeys, null);
+        assert.equal(arrayMeta.sslStatus, null);
+        assert.equal(errorLogs[2].includes("unexpected-array-secret"), false);
+      } finally {
+        global.fetch = origFetch;
+        console.error = origConsoleError;
+        env.sslcommerzStoreId = origStoreId;
+        env.sslcommerzStorePassword = origStorePassword;
+        env.sslcommerzIsLive = origIsLive;
+        env.serverUrl = origServerUrl;
+      }
+    });
   });
 
   describe("3. Callback & IPN verification, mismatch rejection & idempotency (mocked provider)", () => {

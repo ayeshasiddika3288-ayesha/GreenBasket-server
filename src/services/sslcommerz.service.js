@@ -7,6 +7,17 @@ const getSslcommerzBaseUrl = () =>
     : "https://sandbox.sslcommerz.com";
 
 const LOG_TEXT_LIMIT = 200;
+const LOG_KEY_LIMIT = 40;
+const LOG_MAX_KEYS = 25;
+const SAFE_ERROR_META_KEYS = [
+  "error",
+  "message",
+  "code",
+  "reason",
+  "statusMessage",
+  "status_code",
+  "redirectGatewayURLFailedReason",
+];
 
 const sanitizeLogText = (value, maxLength = LOG_TEXT_LIMIT) => {
   if (typeof value !== "string") return null;
@@ -19,15 +30,73 @@ const sanitizeLogText = (value, maxLength = LOG_TEXT_LIMIT) => {
   for (const secret of [env.sslcommerzStoreId, env.sslcommerzStorePassword]) {
     if (secret) {
       cleaned = cleaned.split(secret).join("[REDACTED]");
+      const encodedSecret = encodeURIComponent(secret);
+      if (encodedSecret && encodedSecret !== secret) {
+        cleaned = cleaned.split(encodedSecret).join("[REDACTED]");
+      }
     }
   }
 
   cleaned = cleaned.replace(
-    /\b(store_id|store_passwd|cus_name|cus_email|cus_phone|cus_add1|cus_postcode|ship_name|ship_add1|ship_postcode)=([^&\s]+)/gi,
+    /\b(store_id|store_passwd|cus_name|cus_email|cus_phone|cus_add1|cus_postcode|ship_name|ship_add1|ship_postcode|GatewayPageURL|sessionkey|tran_id|val_id|bank_tran_id)=([^&\s]+)/gi,
     "$1=[REDACTED]"
   );
 
+  cleaned = cleaned.replace(
+    /(['"]?(?:store_id|store_passwd|cus_name|cus_email|cus_phone|cus_add1|cus_postcode|ship_name|ship_add1|ship_postcode|GatewayPageURL|sessionkey|tran_id|val_id|bank_tran_id)['"]?\s*:\s*)(?:"[^"]*"|'[^']*'|[^,\s}\]]+)/gi,
+    "$1[REDACTED]"
+  );
+
   return cleaned.length > maxLength ? cleaned.slice(0, maxLength) : cleaned;
+};
+
+const normalizeSslStatus = (status) => {
+  if (
+    typeof status === "string" ||
+    typeof status === "number" ||
+    typeof status === "boolean"
+  ) {
+    return sanitizeLogText(String(status), 50);
+  }
+  return null;
+};
+
+const extractSafeJsonDiagnostics = (data) => {
+  const jsonType =
+    data === null ? "null" : Array.isArray(data) ? "array" : typeof data;
+
+  if (jsonType !== "object") {
+    return {
+      jsonType,
+      jsonKeys: null,
+    };
+  }
+
+  const jsonKeys = Object.keys(data)
+    .slice(0, LOG_MAX_KEYS)
+    .map((key) => sanitizeLogText(key, LOG_KEY_LIMIT))
+    .filter(Boolean);
+
+  const safeErrorMeta = {};
+  for (const key of SAFE_ERROR_META_KEYS) {
+    const val = data[key];
+    if (
+      typeof val === "string" ||
+      typeof val === "number" ||
+      typeof val === "boolean"
+    ) {
+      const sanitized = sanitizeLogText(String(val), LOG_TEXT_LIMIT);
+      if (sanitized !== null) {
+        safeErrorMeta[key] = sanitized;
+      }
+    }
+  }
+
+  return {
+    jsonType,
+    jsonKeys,
+    ...(Object.keys(safeErrorMeta).length > 0 ? { safeErrorMeta } : {}),
+  };
 };
 
 export const isSslcommerzConfigured = () =>
@@ -139,15 +208,9 @@ export const sslcommerzGateway = {
       mode: env.sslcommerzIsLive ? "live" : "sandbox",
       httpStatus: response.status,
       contentType: response.headers?.get?.("content-type") || null,
-      sslStatus: typeof data?.status === "string" ? data.status : null,
+      sslStatus: normalizeSslStatus(data?.status),
       failedreason: sanitizeLogText(data?.failedreason, LOG_TEXT_LIMIT),
       hasGatewayPageURL: Boolean(data?.GatewayPageURL),
-      ...(jsonParseFailed
-        ? {
-            responseSnippet:
-              sanitizeLogText(rawText, LOG_TEXT_LIMIT) || "",
-          }
-        : {}),
     };
 
     if (
@@ -156,9 +219,19 @@ export const sslcommerzGateway = {
       data.status !== "SUCCESS" ||
       !data.GatewayPageURL
     ) {
+      const failureMeta = {
+        ...logMeta,
+        ...(jsonParseFailed
+          ? {
+              responseSnippet:
+                sanitizeLogText(rawText, LOG_TEXT_LIMIT) || "",
+            }
+          : extractSafeJsonDiagnostics(data)),
+      };
+
       console.error(
         "[sslcommerz] initiateSession failed",
-        JSON.stringify(logMeta)
+        JSON.stringify(failureMeta)
       );
       throw new ApiError(
         502,
