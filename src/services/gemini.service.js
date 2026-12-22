@@ -2,6 +2,10 @@ import { GoogleGenAI, Type } from "@google/genai";
 import { env } from "../config/env.js";
 import { ApiError } from "../utils/ApiError.js";
 
+export const FALLBACK_GEMINI_MODEL = "gemini-3.5-flash-lite";
+const MAX_TRANSIENT_RETRIES_PER_MODEL = 1;
+const DEFAULT_RETRY_DELAY_MS = 350;
+
 export const isGeminiConfigured = () => Boolean(env.geminiApiKey);
 
 export const ASSISTANT_RESPONSE_SCHEMA = {
@@ -67,7 +71,7 @@ const sanitizeProviderLogMessage = (rawMessage = "") =>
     .trim()
     .slice(0, 400);
 
-export const mapProviderError = (error) => {
+export const mapProviderError = (error, modelName = env.geminiModel) => {
   if (error instanceof ApiError) return error;
 
   const status = extractProviderStatus(error);
@@ -75,7 +79,7 @@ export const mapProviderError = (error) => {
   const lowerMsg = msg.toLowerCase();
 
   const logPayload = {
-    model: String(env.geminiModel || "unknown"),
+    model: String(modelName || "unknown"),
     status: status ?? "unknown",
     name: String(error?.name || "Error").slice(0, 80),
     message: sanitizeProviderLogMessage(msg) || "No error message provided",
@@ -150,61 +154,228 @@ export const mapProviderError = (error) => {
   );
 };
 
+const isTransientUnavailableError = (error) => {
+  if (error instanceof ApiError || error?.name === "AbortError") {
+    return false;
+  }
+
+  const status = extractProviderStatus(error);
+  if (
+    status === 400 ||
+    status === 401 ||
+    status === 403 ||
+    status === 404 ||
+    status === 429 ||
+    status === 504
+  ) {
+    return false;
+  }
+
+  const msg = String(error?.message || "");
+  const lowerMsg = msg.toLowerCase();
+
+  return (
+    status === 503 ||
+    msg.includes("UNAVAILABLE") ||
+    lowerMsg.includes("high demand") ||
+    lowerMsg.includes("overloaded") ||
+    lowerMsg.includes("service unavailable")
+  );
+};
+
+const sleepMs = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const parseStructuredResponse = (rawText) => {
+  if (!rawText || typeof rawText !== "string") {
+    throw new ApiError(
+      502,
+      "Received an empty response from the AI grocery assistant."
+    );
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    parsed = { reply: rawText.trim(), recommendedProductIds: [] };
+  }
+
+  return {
+    reply:
+      typeof parsed.reply === "string" && parsed.reply.trim()
+        ? parsed.reply.trim()
+        : "I could not generate a complete answer right now. Please try rephrasing your grocery question.",
+    recommendedProductIds: Array.isArray(parsed.recommendedProductIds)
+      ? parsed.recommendedProductIds.filter((id) => typeof id === "string")
+      : [],
+  };
+};
+
+const executeModelWithBoundedRetry = async ({
+  client,
+  modelName,
+  contents,
+  requestConfig,
+  retryDelayMs,
+  isTimedOut,
+}) => {
+  let lastError = null;
+
+  for (let attempt = 0; attempt <= MAX_TRANSIENT_RETRIES_PER_MODEL; attempt += 1) {
+    if (isTimedOut()) {
+      throw new ApiError(504, "The AI grocery assistant timed out.");
+    }
+
+    if (attempt > 0) {
+      console.info(
+        `[gemini] transient retry ${JSON.stringify({
+          model: modelName,
+          attempt,
+          delayMs: retryDelayMs,
+        })}`
+      );
+      if (retryDelayMs > 0) {
+        await sleepMs(retryDelayMs);
+      }
+      if (isTimedOut()) {
+        throw new ApiError(504, "The AI grocery assistant timed out.");
+      }
+    }
+
+    try {
+      const response = await client.models.generateContent({
+        model: modelName,
+        contents,
+        config: requestConfig,
+      });
+
+      return {
+        parsed: parseStructuredResponse(response?.text),
+        attempts: attempt + 1,
+      };
+    } catch (error) {
+      lastError = error;
+      const canRetry =
+        isTransientUnavailableError(error) &&
+        attempt < MAX_TRANSIENT_RETRIES_PER_MODEL &&
+        !isTimedOut();
+
+      if (!canRetry) {
+        throw error;
+      }
+    }
+  }
+
+  throw lastError;
+};
+
 export const geminiGateway = {
-  async generateGroceryAdvice({ systemInstruction, contents, client: clientOverride }) {
+  async generateGroceryAdvice({
+    systemInstruction,
+    contents,
+    client: clientOverride,
+    retryDelayMs = DEFAULT_RETRY_DELAY_MS,
+  }) {
     const client = clientOverride || getGeminiClient();
     const controller = new AbortController();
     let timeoutHandle = null;
+    let timedOut = false;
 
     const timeoutPromise = new Promise((_, reject) => {
       timeoutHandle = setTimeout(() => {
+        timedOut = true;
         controller.abort();
         reject(new ApiError(504, "The AI grocery assistant timed out."));
       }, env.geminiTimeoutMs);
     });
 
-    try {
-      const generationPromise = client.models.generateContent({
-        model: env.geminiModel,
-        contents,
-        config: {
-          systemInstruction,
-          maxOutputTokens: env.geminiMaxOutputTokens,
-          temperature: env.geminiTemperature,
-          responseMimeType: "application/json",
-          responseSchema: ASSISTANT_RESPONSE_SCHEMA,
-          abortSignal: controller.signal,
-        },
-      });
+    const requestConfig = {
+      systemInstruction,
+      maxOutputTokens: env.geminiMaxOutputTokens,
+      temperature: env.geminiTemperature,
+      responseMimeType: "application/json",
+      responseSchema: ASSISTANT_RESPONSE_SCHEMA,
+      abortSignal: controller.signal,
+    };
 
-      const response = await Promise.race([generationPromise, timeoutPromise]);
-      const rawText = response?.text;
+    const primaryModel = env.geminiModel;
+    const fallbackModel = FALLBACK_GEMINI_MODEL;
 
-      if (!rawText || typeof rawText !== "string") {
-        throw new ApiError(
-          502,
-          "Received an empty response from the AI grocery assistant."
-        );
-      }
-
-      let parsed;
+    const runWithFallback = async () => {
       try {
-        parsed = JSON.parse(rawText);
-      } catch {
-        parsed = { reply: rawText.trim(), recommendedProductIds: [] };
-      }
+        const primaryResult = await executeModelWithBoundedRetry({
+          client,
+          modelName: primaryModel,
+          contents,
+          requestConfig,
+          retryDelayMs,
+          isTimedOut: () => timedOut,
+        });
 
-      return {
-        reply:
-          typeof parsed.reply === "string" && parsed.reply.trim()
-            ? parsed.reply.trim()
-            : "I could not generate a complete answer right now. Please try rephrasing your grocery question.",
-        recommendedProductIds: Array.isArray(parsed.recommendedProductIds)
-          ? parsed.recommendedProductIds.filter((id) => typeof id === "string")
-          : [],
-      };
-    } catch (error) {
-      throw mapProviderError(error);
+        console.info(
+          `[gemini] generation succeeded ${JSON.stringify({
+            model: primaryModel,
+            fallbackUsed: false,
+            attempts: primaryResult.attempts,
+          })}`
+        );
+
+        return primaryResult.parsed;
+      } catch (primaryError) {
+        const shouldFallback =
+          !timedOut &&
+          isTransientUnavailableError(primaryError) &&
+          Boolean(fallbackModel) &&
+          fallbackModel !== primaryModel;
+
+        if (!shouldFallback) {
+          throw mapProviderError(primaryError, primaryModel);
+        }
+
+        console.warn(
+          `[gemini] model fallback ${JSON.stringify({
+            primaryModel,
+            fallbackModel,
+            status: extractProviderStatus(primaryError) ?? 503,
+            reason: "transient_503_unavailable",
+          })}`
+        );
+
+        if (retryDelayMs > 0) {
+          await sleepMs(retryDelayMs);
+        }
+
+        if (timedOut) {
+          throw new ApiError(504, "The AI grocery assistant timed out.");
+        }
+
+        try {
+          const fallbackResult = await executeModelWithBoundedRetry({
+            client,
+            modelName: fallbackModel,
+            contents,
+            requestConfig,
+            retryDelayMs,
+            isTimedOut: () => timedOut,
+          });
+
+          console.info(
+            `[gemini] generation succeeded ${JSON.stringify({
+              model: fallbackModel,
+              fallbackUsed: true,
+              attempts: fallbackResult.attempts,
+            })}`
+          );
+
+          return fallbackResult.parsed;
+        } catch (fallbackError) {
+          throw mapProviderError(fallbackError, fallbackModel);
+        }
+      }
+    };
+
+    try {
+      return await Promise.race([runWithFallback(), timeoutPromise]);
     } finally {
       if (timeoutHandle) clearTimeout(timeoutHandle);
     }

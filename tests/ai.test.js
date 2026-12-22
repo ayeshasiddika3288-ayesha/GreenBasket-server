@@ -15,6 +15,7 @@ import {
 } from "../src/services/ai.service.js";
 import {
   ASSISTANT_RESPONSE_SCHEMA,
+  FALLBACK_GEMINI_MODEL,
   geminiGateway,
   mapProviderError,
 } from "../src/services/gemini.service.js";
@@ -581,6 +582,187 @@ describe("GreenBasket Step 8 — Gemini AI Grocery Shopping Assistant", () => {
         assert.equal(mappedViaGateway.statusCode, 503);
         assert.match(mappedViaGateway.message, /temporarily unavailable/i);
       } finally {
+        console.error = origConsoleError;
+      }
+    });
+
+    it("supports primary success, transient 503 retry, fallback to gemini-3.5-flash-lite, bounded failures, and no fallback on non-503 errors", async () => {
+      const origConsoleInfo = console.info;
+      const origConsoleWarn = console.warn;
+      const origConsoleError = console.error;
+      const infoLogs = [];
+      const warnLogs = [];
+      const errorLogs = [];
+      console.info = (...args) => infoLogs.push(args.join(" "));
+      console.warn = (...args) => warnLogs.push(args.join(" "));
+      console.error = (...args) => errorLogs.push(args.join(" "));
+
+      try {
+        // 1. Primary succeeds on first call without fallback
+        const primaryCalls = [];
+        const primaryOk = await geminiGateway.generateGroceryAdvice({
+          systemInstruction: "GreenBasket rules",
+          contents: [{ role: "user", parts: [{ text: "Suggest rice" }] }],
+          retryDelayMs: 0,
+          client: {
+            models: {
+              async generateContent(req) {
+                primaryCalls.push(req.model);
+                return {
+                  text: JSON.stringify({
+                    reply: "Try fragrant Miniket rice.",
+                    recommendedProductIds: ["p1"],
+                  }),
+                };
+              },
+            },
+          },
+        });
+        assert.deepEqual(primaryCalls, [env.geminiModel]);
+        assert.equal(primaryOk.reply, "Try fragrant Miniket rice.");
+        assert.ok(
+          infoLogs.some(
+            (l) =>
+              l.includes(`"model":"${env.geminiModel}"`) &&
+              l.includes('"fallbackUsed":false')
+          )
+        );
+
+        // 2. Primary succeeds on bounded retry after single 503 (no fallback needed)
+        const retryCalls = [];
+        const retryOk = await geminiGateway.generateGroceryAdvice({
+          systemInstruction: "GreenBasket rules",
+          contents: [{ role: "user", parts: [{ text: "Suggest lentils" }] }],
+          retryDelayMs: 0,
+          client: {
+            models: {
+              async generateContent(req) {
+                retryCalls.push(req.model);
+                if (retryCalls.length === 1) {
+                  const err = new Error("model experiencing high demand.");
+                  err.status = 503;
+                  throw err;
+                }
+                return {
+                  text: JSON.stringify({
+                    reply: "Red lentils are in stock.",
+                    recommendedProductIds: ["p2"],
+                  }),
+                };
+              },
+            },
+          },
+        });
+        assert.deepEqual(retryCalls, [env.geminiModel, env.geminiModel]);
+        assert.equal(retryOk.reply, "Red lentils are in stock.");
+
+        // 3. Persistent 503 on primary falls back to gemini-3.5-flash-lite and succeeds
+        const fallbackCalls = [];
+        const fallbackOk = await geminiGateway.generateGroceryAdvice({
+          systemInstruction: "GreenBasket rules",
+          contents: [{ role: "user", parts: [{ text: "Suggest apples" }] }],
+          retryDelayMs: 0,
+          client: {
+            models: {
+              async generateContent(req) {
+                fallbackCalls.push(req.model);
+                if (req.model === env.geminiModel) {
+                  const err = new Error("model experiencing high demand.");
+                  err.status = 503;
+                  throw err;
+                }
+                return {
+                  text: JSON.stringify({
+                    reply: "Fresh Fuji apples are available.",
+                    recommendedProductIds: ["p3"],
+                  }),
+                };
+              },
+            },
+          },
+        });
+        assert.equal(FALLBACK_GEMINI_MODEL, "gemini-3.5-flash-lite");
+        assert.deepEqual(fallbackCalls, [
+          env.geminiModel,
+          env.geminiModel,
+          "gemini-3.5-flash-lite",
+        ]);
+        assert.equal(fallbackOk.reply, "Fresh Fuji apples are available.");
+        assert.ok(
+          warnLogs.some(
+            (l) =>
+              l.includes("[gemini] model fallback") &&
+              l.includes('"fallbackModel":"gemini-3.5-flash-lite"')
+          )
+        );
+        assert.ok(
+          infoLogs.some(
+            (l) =>
+              l.includes('"model":"gemini-3.5-flash-lite"') &&
+              l.includes('"fallbackUsed":true')
+          )
+        );
+
+        // 4. Both primary and fallback return 503 -> bounded retries (4 calls total) then 503 ApiError
+        const bothFailCalls = [];
+        await assert.rejects(
+          () =>
+            geminiGateway.generateGroceryAdvice({
+              systemInstruction: "GreenBasket rules",
+              contents: [{ role: "user", parts: [{ text: "Suggest milk" }] }],
+              retryDelayMs: 0,
+              client: {
+                models: {
+                  async generateContent(req) {
+                    bothFailCalls.push(req.model);
+                    const err = new Error("UNAVAILABLE: model experiencing high demand.");
+                    err.status = 503;
+                    throw err;
+                  },
+                },
+              },
+            }),
+          {
+            statusCode: 503,
+            message:
+              "The AI grocery assistant is temporarily unavailable. Please try again shortly.",
+          }
+        );
+        assert.deepEqual(bothFailCalls, [
+          env.geminiModel,
+          env.geminiModel,
+          "gemini-3.5-flash-lite",
+          "gemini-3.5-flash-lite",
+        ]);
+        assert.ok(
+          errorLogs.some((l) => l.includes('"model":"gemini-3.5-flash-lite"'))
+        );
+
+        // 5. Non-503 error (e.g. 429 quota or 401/403/404) must NOT trigger fallback
+        const non503Calls = [];
+        await assert.rejects(
+          () =>
+            geminiGateway.generateGroceryAdvice({
+              systemInstruction: "GreenBasket rules",
+              contents: [{ role: "user", parts: [{ text: "Suggest tea" }] }],
+              retryDelayMs: 0,
+              client: {
+                models: {
+                  async generateContent(req) {
+                    non503Calls.push(req.model);
+                    const err = new Error("Quota exceeded: RESOURCE_EXHAUSTED");
+                    err.status = 429;
+                    throw err;
+                  },
+                },
+              },
+            }),
+          { statusCode: 429 }
+        );
+        assert.deepEqual(non503Calls, [env.geminiModel]);
+      } finally {
+        console.info = origConsoleInfo;
+        console.warn = origConsoleWarn;
         console.error = origConsoleError;
       }
     });
