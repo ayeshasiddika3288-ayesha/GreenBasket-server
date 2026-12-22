@@ -6,6 +6,30 @@ const getSslcommerzBaseUrl = () =>
     ? "https://securepay.sslcommerz.com"
     : "https://sandbox.sslcommerz.com";
 
+const LOG_TEXT_LIMIT = 200;
+
+const sanitizeLogText = (value, maxLength = LOG_TEXT_LIMIT) => {
+  if (typeof value !== "string") return null;
+  let cleaned = value
+    .replace(/[\r\n\t]+/g, " ")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+  if (!cleaned) return null;
+
+  for (const secret of [env.sslcommerzStoreId, env.sslcommerzStorePassword]) {
+    if (secret) {
+      cleaned = cleaned.split(secret).join("[REDACTED]");
+    }
+  }
+
+  cleaned = cleaned.replace(
+    /\b(store_id|store_passwd|cus_name|cus_email|cus_phone|cus_add1|cus_postcode|ship_name|ship_add1|ship_postcode)=([^&\s]+)/gi,
+    "$1=[REDACTED]"
+  );
+
+  return cleaned.length > maxLength ? cleaned.slice(0, maxLength) : cleaned;
+};
+
 export const isSslcommerzConfigured = () =>
   Boolean(env.sslcommerzStoreId && env.sslcommerzStorePassword);
 
@@ -97,19 +121,56 @@ export const sslcommerzGateway = {
       }
     );
 
-    const data = await response.json().catch(() => null);
+    const rawText = await response.text().catch(() => "");
+    let data = null;
+    let jsonParseFailed = false;
+
+    if (rawText) {
+      try {
+        data = JSON.parse(rawText);
+      } catch {
+        jsonParseFailed = true;
+      }
+    } else {
+      jsonParseFailed = true;
+    }
+
+    const logMeta = {
+      mode: env.sslcommerzIsLive ? "live" : "sandbox",
+      httpStatus: response.status,
+      contentType: response.headers?.get?.("content-type") || null,
+      sslStatus: typeof data?.status === "string" ? data.status : null,
+      failedreason: sanitizeLogText(data?.failedreason, LOG_TEXT_LIMIT),
+      hasGatewayPageURL: Boolean(data?.GatewayPageURL),
+      ...(jsonParseFailed
+        ? {
+            responseSnippet:
+              sanitizeLogText(rawText, LOG_TEXT_LIMIT) || "",
+          }
+        : {}),
+    };
+
     if (
       !response.ok ||
       !data ||
       data.status !== "SUCCESS" ||
       !data.GatewayPageURL
     ) {
+      console.error(
+        "[sslcommerz] initiateSession failed",
+        JSON.stringify(logMeta)
+      );
       throw new ApiError(
         502,
         data?.failedreason ||
           "Failed to initialize SSLCommerz payment session."
       );
     }
+
+    console.info(
+      "[sslcommerz] initiateSession succeeded",
+      JSON.stringify(logMeta)
+    );
 
     return {
       gatewayPageURL: data.GatewayPageURL,

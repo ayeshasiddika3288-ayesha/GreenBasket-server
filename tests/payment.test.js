@@ -385,6 +385,152 @@ describe("GreenBasket Step 7 — Payment Integration (SSLCommerz + COD)", () => 
         env.sslcommerzIpnUrl = origIpnUrl;
       }
     });
+
+    it("logs sanitized metadata on successful, failed JSON, and non-JSON SSLCommerz responses without exposing secrets or PII", async () => {
+      const origFetch = global.fetch;
+      const origConsoleInfo = console.info;
+      const origConsoleError = console.error;
+      const origStoreId = env.sslcommerzStoreId;
+      const origStorePassword = env.sslcommerzStorePassword;
+      const origIsLive = env.sslcommerzIsLive;
+      const origServerUrl = env.serverUrl;
+
+      const infoLogs = [];
+      const errorLogs = [];
+      console.info = (...args) => infoLogs.push(args.join(" "));
+      console.error = (...args) => errorLogs.push(args.join(" "));
+
+      env.sslcommerzStoreId = "store_secret_id_123";
+      env.sslcommerzStorePassword = "super_secret_pw_456";
+      env.sslcommerzIsLive = false;
+      env.serverUrl = "https://greenbasket-server-vhxb.onrender.com";
+
+      const samplePayload = {
+        transactionId: "GB-SSL-LOG-1",
+        amount: 320,
+        currency: "BDT",
+        checkoutGroupId: "CHK-LOG-1",
+        customer: {
+          _id: new mongoose.Types.ObjectId(),
+          name: "Nadia Karim",
+          email: "nadia-secret@example.com",
+        },
+        deliveryInfo: {
+          recipientName: "Nadia Karim",
+          contactNumber: "+8801799999999",
+          deliveryAddress: "House 12, Road 4, Dhanmondi, Dhaka",
+          postcode: "1205",
+        },
+        productNames: "Fresh Mangoes",
+      };
+
+      try {
+        // 1. Successful gateway response logs non-sensitive fields only
+        global.fetch = async () =>
+          new Response(
+            JSON.stringify({
+              status: "SUCCESS",
+              GatewayPageURL:
+                "https://sandbox.sslcommerz.com/gwprocess/v4/secret-session-url",
+              sessionkey: "SESS-OK",
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          );
+
+        await sslcommerzGateway.initiateSession(samplePayload);
+        assert.equal(infoLogs.length, 1);
+        const successJson = JSON.parse(
+          infoLogs[0].replace("[sslcommerz] initiateSession succeeded ", "")
+        );
+        assert.deepEqual(successJson, {
+          mode: "sandbox",
+          httpStatus: 200,
+          contentType: "application/json",
+          sslStatus: "SUCCESS",
+          failedreason: null,
+          hasGatewayPageURL: true,
+        });
+        assert.equal(infoLogs[0].includes("super_secret_pw_456"), false);
+        assert.equal(infoLogs[0].includes("store_secret_id_123"), false);
+        assert.equal(infoLogs[0].includes("secret-session-url"), false);
+        assert.equal(infoLogs[0].includes("nadia-secret@example.com"), false);
+
+        // 2. Failed JSON response logs sanitized failedreason and throws 502 with provider message
+        global.fetch = async () =>
+          new Response(
+            JSON.stringify({
+              status: "FAILED",
+              failedreason:
+                "Store Credential Error for store_secret_id_123\nand super_secret_pw_456",
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          );
+
+        await assert.rejects(
+          () => sslcommerzGateway.initiateSession(samplePayload),
+          {
+            statusCode: 502,
+            message:
+              "Store Credential Error for store_secret_id_123\nand super_secret_pw_456",
+          }
+        );
+        const failedJson = JSON.parse(
+          errorLogs[0].replace("[sslcommerz] initiateSession failed ", "")
+        );
+        assert.equal(failedJson.mode, "sandbox");
+        assert.equal(failedJson.httpStatus, 200);
+        assert.equal(failedJson.sslStatus, "FAILED");
+        assert.equal(failedJson.hasGatewayPageURL, false);
+        assert.equal(
+          failedJson.failedreason,
+          "Store Credential Error for [REDACTED] and [REDACTED]"
+        );
+
+        // 3. Non-JSON HTML response logs sanitized <=200-char snippet and throws default 502 message
+        const longHtml =
+          "<html><body>502 Bad Gateway store_passwd=super_secret_pw_456 " +
+          "x".repeat(300) +
+          "</body></html>";
+        global.fetch = async () =>
+          new Response(longHtml, {
+            status: 502,
+            headers: { "Content-Type": "text/html; charset=utf-8" },
+          });
+
+        await assert.rejects(
+          () => sslcommerzGateway.initiateSession(samplePayload),
+          {
+            statusCode: 502,
+            message: "Failed to initialize SSLCommerz payment session.",
+          }
+        );
+        const htmlJson = JSON.parse(
+          errorLogs[1].replace("[sslcommerz] initiateSession failed ", "")
+        );
+        assert.equal(htmlJson.httpStatus, 502);
+        assert.equal(htmlJson.contentType, "text/html; charset=utf-8");
+        assert.equal(htmlJson.sslStatus, null);
+        assert.equal(htmlJson.hasGatewayPageURL, false);
+        assert.equal(typeof htmlJson.responseSnippet, "string");
+        assert.equal(htmlJson.responseSnippet.length <= 200, true);
+        assert.equal(
+          htmlJson.responseSnippet.includes("super_secret_pw_456"),
+          false
+        );
+        assert.equal(
+          htmlJson.responseSnippet.includes("nadia-secret@example.com"),
+          false
+        );
+      } finally {
+        global.fetch = origFetch;
+        console.info = origConsoleInfo;
+        console.error = origConsoleError;
+        env.sslcommerzStoreId = origStoreId;
+        env.sslcommerzStorePassword = origStorePassword;
+        env.sslcommerzIsLive = origIsLive;
+        env.serverUrl = origServerUrl;
+      }
+    });
   });
 
   describe("3. Callback & IPN verification, mismatch rejection & idempotency (mocked provider)", () => {
