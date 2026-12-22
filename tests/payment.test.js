@@ -682,6 +682,169 @@ describe("GreenBasket Step 7 — Payment Integration (SSLCommerz + COD)", () => 
         env.serverUrl = origServerUrl;
       }
     });
+
+    it("trims and Unicode-safely truncates cus_name, ship_name, cus_add1, and ship_add1 to 50 chars without mutating inputs, and logs metaType/metaKeys safely", async () => {
+      const origFetch = global.fetch;
+      const origConsoleError = console.error;
+      const origStoreId = env.sslcommerzStoreId;
+      const origStorePassword = env.sslcommerzStorePassword;
+      const origIsLive = env.sslcommerzIsLive;
+      const origServerUrl = env.serverUrl;
+
+      const capturedBodies = [];
+      const errorLogs = [];
+      console.error = (...args) => errorLogs.push(args.join(" "));
+
+      env.sslcommerzStoreId = "test-store";
+      env.sslcommerzStorePassword = "test-password";
+      env.sslcommerzIsLive = false;
+      env.serverUrl = "https://greenbasket-server-vhxb.onrender.com";
+
+      const longUnicodeName = "  " + "🌿".repeat(25) + "Ayesha Siddika Long Recipient Name Exceeding Limit   ";
+      const longUnicodeAddress = "  " + "🏡".repeat(25) + "House 12, Road 4, Dhanmondi Residential Area, Dhaka   ";
+      const longEmail = "very-long-customer-email-address-over-fifty-characters@example.com";
+      const phone = "+880 1700-000000";
+
+      const originalDeliveryInfo = {
+        recipientName: longUnicodeName,
+        contactNumber: phone,
+        deliveryAddress: longUnicodeAddress,
+        postcode: "1205",
+      };
+      const originalCustomer = {
+        _id: new mongoose.Types.ObjectId(),
+        name: "Fallback Name",
+        email: longEmail,
+      };
+
+      try {
+        global.fetch = async (_url, options) => {
+          capturedBodies.push(new URLSearchParams(options.body));
+          return new Response(
+            JSON.stringify({
+              status: "SUCCESS",
+              GatewayPageURL: "https://sandbox.sslcommerz.com/gw/unicode-ok",
+              sessionkey: "SESS-UNI",
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          );
+        };
+
+        const res = await sslcommerzGateway.initiateSession({
+          transactionId: "GB-SSL-UNI-1",
+          amount: 595,
+          currency: "BDT",
+          checkoutGroupId: "CHK-UNI-1",
+          customer: originalCustomer,
+          deliveryInfo: originalDeliveryInfo,
+          productNames: "Apples, Oranges",
+        });
+
+        assert.equal(
+          res.gatewayPageURL,
+          "https://sandbox.sslcommerz.com/gw/unicode-ok"
+        );
+
+        const body = capturedBodies[0];
+        for (const field of ["cus_name", "ship_name", "cus_add1", "ship_add1"]) {
+          const val = body.get(field);
+          assert.equal(val, val.trim());
+          assert.equal(Array.from(val).length, 50);
+          // Ensure no broken UTF-16 surrogate halves
+          assert.equal(Buffer.from(val, "utf8").toString("utf8"), val);
+        }
+        assert.equal(body.get("cus_name"), body.get("ship_name"));
+        assert.equal(body.get("cus_add1"), body.get("ship_add1"));
+        assert.equal(body.get("cus_email"), longEmail);
+        assert.equal(body.get("cus_phone"), phone);
+
+        // Original delivery/customer objects remain unmutated
+        assert.equal(originalDeliveryInfo.recipientName, longUnicodeName);
+        assert.equal(originalDeliveryInfo.deliveryAddress, longUnicodeAddress);
+        assert.equal(originalCustomer.email, longEmail);
+
+        // Safe metaType / metaKeys logging when failed JSON includes { success, message, meta }
+        global.fetch = async () =>
+          new Response(
+            JSON.stringify({
+              success: false,
+              message: "Server Error: An unexpected error occurred.",
+              meta: {
+                upstreamCode: "SQL_22001",
+                secretLeak: "nested-secret-value-must-not-appear",
+              },
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          );
+
+        await assert.rejects(
+          () =>
+            sslcommerzGateway.initiateSession({
+              transactionId: "GB-SSL-META-1",
+              amount: 595,
+              currency: "BDT",
+              checkoutGroupId: "CHK-META-1",
+              customer: originalCustomer,
+              deliveryInfo: originalDeliveryInfo,
+              productNames: "Apples",
+            }),
+          {
+            statusCode: 502,
+            message: "Failed to initialize SSLCommerz payment session.",
+          }
+        );
+
+        const metaObjLog = JSON.parse(
+          errorLogs[0].replace("[sslcommerz] initiateSession failed ", "")
+        );
+        assert.equal(metaObjLog.jsonType, "object");
+        assert.deepEqual(metaObjLog.jsonKeys, ["success", "message", "meta"]);
+        assert.equal(metaObjLog.metaType, "object");
+        assert.deepEqual(metaObjLog.metaKeys, ["upstreamCode", "secretLeak"]);
+        assert.equal(
+          errorLogs[0].includes("nested-secret-value-must-not-appear"),
+          false
+        );
+        assert.equal(errorLogs[0].includes("SQL_22001"), false);
+
+        // meta as null and array
+        global.fetch = async () =>
+          new Response(
+            JSON.stringify({
+              success: false,
+              message: "Server Error: An unexpected error occurred.",
+              meta: ["hidden-item"],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          );
+        await assert.rejects(
+          () =>
+            sslcommerzGateway.initiateSession({
+              transactionId: "GB-SSL-META-2",
+              amount: 595,
+              currency: "BDT",
+              checkoutGroupId: "CHK-META-2",
+              customer: originalCustomer,
+              deliveryInfo: originalDeliveryInfo,
+              productNames: "Apples",
+            }),
+          { statusCode: 502 }
+        );
+        const metaArrLog = JSON.parse(
+          errorLogs[1].replace("[sslcommerz] initiateSession failed ", "")
+        );
+        assert.equal(metaArrLog.metaType, "array");
+        assert.equal(metaArrLog.metaKeys, null);
+        assert.equal(errorLogs[1].includes("hidden-item"), false);
+      } finally {
+        global.fetch = origFetch;
+        console.error = origConsoleError;
+        env.sslcommerzStoreId = origStoreId;
+        env.sslcommerzStorePassword = origStorePassword;
+        env.sslcommerzIsLive = origIsLive;
+        env.serverUrl = origServerUrl;
+      }
+    });
   });
 
   describe("3. Callback & IPN verification, mismatch rejection & idempotency (mocked provider)", () => {

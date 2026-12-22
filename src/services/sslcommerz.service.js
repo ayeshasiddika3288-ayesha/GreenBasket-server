@@ -61,6 +61,9 @@ const normalizeSslStatus = (status) => {
   return null;
 };
 
+const truncateUnicodeText = (value, maxLength) =>
+  Array.from(value).slice(0, maxLength).join("");
+
 const extractSafeJsonDiagnostics = (data) => {
   const jsonType =
     data === null ? "null" : Array.isArray(data) ? "array" : typeof data;
@@ -92,9 +95,29 @@ const extractSafeJsonDiagnostics = (data) => {
     }
   }
 
+  let metaDiagnostics = {};
+  if (Object.prototype.hasOwnProperty.call(data, "meta")) {
+    const metaVal = data.meta;
+    const metaType =
+      metaVal === null
+        ? "null"
+        : Array.isArray(metaVal)
+          ? "array"
+          : typeof metaVal;
+    const metaKeys =
+      metaType === "object"
+        ? Object.keys(metaVal)
+            .slice(0, LOG_MAX_KEYS)
+            .map((key) => sanitizeLogText(key, LOG_KEY_LIMIT))
+            .filter(Boolean)
+        : null;
+    metaDiagnostics = { metaType, metaKeys };
+  }
+
   return {
     jsonType,
     jsonKeys,
+    ...metaDiagnostics,
     ...(Object.keys(safeErrorMeta).length > 0 ? { safeErrorMeta } : {}),
   };
 };
@@ -149,6 +172,16 @@ export const sslcommerzGateway = {
     // keep saved DB records untouched while satisfying SSLCommerz Courier ship_postcode.
     const sessionPostcode = trimmedPostcode || "1000";
 
+    const rawGatewayName =
+      deliveryInfo?.recipientName?.trim() ||
+      customer.name?.trim() ||
+      "Customer";
+    const gatewayName = truncateUnicodeText(rawGatewayName, 50);
+
+    const rawGatewayAddress =
+      deliveryInfo?.deliveryAddress?.trim() || "Dhaka";
+    const gatewayAddress = truncateUnicodeText(rawGatewayAddress, 50);
+
     const formBody = new URLSearchParams({
       store_id: env.sslcommerzStoreId,
       store_passwd: env.sslcommerzStorePassword,
@@ -163,15 +196,15 @@ export const sslcommerzGateway = {
       product_name: (productNames || "GreenBasket Groceries").slice(0, 250),
       product_category: "Groceries",
       product_profile: "general",
-      cus_name: deliveryInfo?.recipientName || customer.name || "Customer",
+      cus_name: gatewayName,
       cus_email: customer.email || "customer@greenbasket.local",
-      cus_add1: deliveryInfo?.deliveryAddress || "Dhaka",
+      cus_add1: gatewayAddress,
       cus_city: "Dhaka",
       cus_postcode: sessionPostcode,
       cus_country: "Bangladesh",
       cus_phone: deliveryInfo?.contactNumber || "01700000000",
-      ship_name: deliveryInfo?.recipientName || customer.name || "Customer",
-      ship_add1: deliveryInfo?.deliveryAddress || "Dhaka",
+      ship_name: gatewayName,
+      ship_add1: gatewayAddress,
       ship_city: "Dhaka",
       ship_postcode: sessionPostcode,
       ship_country: "Bangladesh",
