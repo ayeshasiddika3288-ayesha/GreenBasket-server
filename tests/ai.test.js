@@ -16,6 +16,7 @@ import {
 import {
   ASSISTANT_RESPONSE_SCHEMA,
   geminiGateway,
+  mapProviderError,
 } from "../src/services/gemini.service.js";
 import { signAccessToken } from "../src/utils/jwt.js";
 import { groceryAssistantRequestSchema } from "../src/validators/ai.validator.js";
@@ -467,6 +468,101 @@ describe("GreenBasket Step 8 — Gemini AI Grocery Shopping Assistant", () => {
       } finally {
         Category.find = origCatFind;
         Store.find = origStoreFind;
+      }
+    });
+
+    it("maps 401/403 before model matching, handles 404/429/5xx accurately, and logs sanitized provider details", async () => {
+      const origConsoleError = console.error;
+      const loggedEntries = [];
+      console.error = (...args) => {
+        loggedEntries.push(args);
+      };
+
+      try {
+        // 403 referencing a model must map to credentials error, not model-not-found
+        const forbiddenWithModel = Object.assign(
+          new Error("Permission denied on model gemini-3.8-flash"),
+          { status: 403 }
+        );
+        const mapped403 = mapProviderError(forbiddenWithModel);
+        assert.equal(mapped403.statusCode, 503);
+        assert.match(mapped403.message, /credentials are unavailable or invalid/i);
+
+        // 401 unauthorized maps to credentials error
+        const unauthorized = Object.assign(
+          new Error(
+            "Request failed at ?key=AIzaFakeSecretKey1234567890 with Bearer secret-token-xyz"
+          ),
+          { status: 401 }
+        );
+        const mapped401 = mapProviderError(unauthorized);
+        assert.equal(mapped401.statusCode, 503);
+        assert.match(mapped401.message, /credentials are unavailable or invalid/i);
+
+        // Sanitized logging must redact API keys and Bearer tokens
+        const serializedLog = JSON.stringify(loggedEntries[1]);
+        assert.ok(!serializedLog.includes("AIzaFakeSecretKey1234567890"));
+        assert.ok(!serializedLog.includes("secret-token-xyz"));
+        assert.ok(serializedLog.includes("<redacted>"));
+
+        // 404 model not found maps accurately
+        const notFound = Object.assign(
+          new Error("models/unknown-model is not found for API version v1beta"),
+          { status: 404 }
+        );
+        const mapped404 = mapProviderError(notFound);
+        assert.equal(mapped404.statusCode, 503);
+        assert.match(
+          mapped404.message,
+          /configured AI model is currently unavailable/i
+        );
+
+        // 429 quota / rate limit handled separately
+        const quotaErr = Object.assign(
+          new Error("Quota exceeded: RESOURCE_EXHAUSTED for model"),
+          { status: 429 }
+        );
+        const mapped429 = mapProviderError(quotaErr);
+        assert.equal(mapped429.statusCode, 429);
+        assert.match(mapped429.message, /quota limit reached/i);
+
+        // Temporary 5xx provider error handled appropriately
+        const upstream503 = Object.assign(
+          new Error("The model is overloaded. Please try again later."),
+          { status: 503 }
+        );
+        const mapped503 = mapProviderError(upstream503);
+        assert.equal(mapped503.statusCode, 503);
+        assert.match(mapped503.message, /temporarily unavailable/i);
+
+        // 400 invalid argument mentioning model should not misclassify as 404 model unavailable
+        const badRequest400 = Object.assign(
+          new Error("Invalid thinking_level parameter for model"),
+          { status: 400 }
+        );
+        const mapped400 = mapProviderError(badRequest400);
+        assert.equal(mapped400.statusCode, 502);
+
+        // End-to-end through geminiGateway.generateGroceryAdvice with mocked SDK failure
+        const mappedViaGateway = await geminiGateway
+          .generateGroceryAdvice({
+            systemInstruction: "test",
+            contents: [{ role: "user", parts: [{ text: "Suggest fruit" }] }],
+            client: {
+              models: {
+                async generateContent() {
+                  const sdkErr = new Error("Internal error from Gemini backend");
+                  sdkErr.status = 500;
+                  throw sdkErr;
+                },
+              },
+            },
+          })
+          .catch((err) => err);
+        assert.equal(mappedViaGateway.statusCode, 503);
+        assert.match(mappedViaGateway.message, /temporarily unavailable/i);
+      } finally {
+        console.error = origConsoleError;
       }
     });
   });

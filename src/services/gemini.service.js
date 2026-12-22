@@ -41,13 +41,46 @@ const getGeminiClient = () => {
   return cachedClient;
 };
 
-const mapProviderError = (error) => {
+const extractProviderStatus = (error) => {
+  const raw = error?.status ?? error?.statusCode ?? error?.error?.code ?? null;
+  if (typeof raw === "number" && Number.isFinite(raw)) {
+    return raw;
+  }
+  if (typeof raw === "string" && /^\d{3}$/.test(raw.trim())) {
+    return Number(raw.trim());
+  }
+  return null;
+};
+
+const sanitizeProviderLogMessage = (rawMessage = "") =>
+  String(rawMessage)
+    .replace(/([?&]key=)[^&\s"']+/gi, "$1<redacted>")
+    .replace(/AIza[0-9A-Za-z_-]{10,}/g, "<redacted-api-key>")
+    .replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi, "$1<redacted>")
+    .replace(/(api[_-]?key\s*[:=]\s*["']?)[^\s"',;]+/gi, "$1<redacted>")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 400);
+
+export const mapProviderError = (error) => {
   if (error instanceof ApiError) return error;
 
-  const status = error?.status || error?.statusCode;
+  const status = extractProviderStatus(error);
   const msg = String(error?.message || "");
+  const lowerMsg = msg.toLowerCase();
 
-  if (error?.name === "AbortError" || msg.toLowerCase().includes("timeout")) {
+  console.error("[gemini] provider error", {
+    model: env.geminiModel,
+    status: status ?? "unknown",
+    name: error?.name || "Error",
+    message: sanitizeProviderLogMessage(msg) || "No error message provided",
+  });
+
+  if (
+    error?.name === "AbortError" ||
+    status === 504 ||
+    lowerMsg.includes("timeout")
+  ) {
     return new ApiError(
       504,
       "The AI grocery assistant timed out. Please try again."
@@ -55,9 +88,23 @@ const mapProviderError = (error) => {
   }
 
   if (
+    status === 401 ||
+    status === 403 ||
+    lowerMsg.includes("api key") ||
+    lowerMsg.includes("permission denied") ||
+    lowerMsg.includes("unauthorized") ||
+    lowerMsg.includes("unauthenticated")
+  ) {
+    return new ApiError(
+      503,
+      "AI assistant service credentials are unavailable or invalid."
+    );
+  }
+
+  if (
     status === 429 ||
-    msg.toLowerCase().includes("quota") ||
-    msg.toLowerCase().includes("rate limit") ||
+    lowerMsg.includes("quota") ||
+    lowerMsg.includes("rate limit") ||
     msg.includes("RESOURCE_EXHAUSTED")
   ) {
     return new ApiError(
@@ -68,8 +115,9 @@ const mapProviderError = (error) => {
 
   if (
     status === 404 ||
-    msg.toLowerCase().includes("model") ||
-    msg.toLowerCase().includes("not found")
+    (status !== 400 &&
+      (lowerMsg.includes("not found") ||
+        lowerMsg.includes("is not supported for generatecontent")))
   ) {
     return new ApiError(
       503,
@@ -77,10 +125,15 @@ const mapProviderError = (error) => {
     );
   }
 
-  if (status === 401 || status === 403 || msg.toLowerCase().includes("api key")) {
+  if (
+    (typeof status === "number" && status >= 500 && status <= 599) ||
+    lowerMsg.includes("service unavailable") ||
+    lowerMsg.includes("internal error") ||
+    lowerMsg.includes("overloaded")
+  ) {
     return new ApiError(
       503,
-      "AI assistant service credentials are unavailable or invalid."
+      "The AI grocery assistant is temporarily unavailable. Please try again shortly."
     );
   }
 
