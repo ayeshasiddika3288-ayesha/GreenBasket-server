@@ -488,10 +488,10 @@ describe("GreenBasket Step 8 — Gemini AI Grocery Shopping Assistant", () => {
         assert.equal(mapped403.statusCode, 503);
         assert.match(mapped403.message, /credentials are unavailable or invalid/i);
 
-        // 401 unauthorized maps to credentials error
+        // 401 unauthorized maps to credentials error and redacts secrets/cookies/emails
         const unauthorized = Object.assign(
           new Error(
-            "Request failed at ?key=AIzaFakeSecretKey1234567890 with Bearer secret-token-xyz"
+            "Line1 ?key=AIzaFakeSecretKey1234567890\nLine2 Bearer secret-token-xyz Cookie: gb_access_token=jwt-secret-123 user@example.com"
           ),
           { status: 401 }
         );
@@ -499,11 +499,30 @@ describe("GreenBasket Step 8 — Gemini AI Grocery Shopping Assistant", () => {
         assert.equal(mapped401.statusCode, 503);
         assert.match(mapped401.message, /credentials are unavailable or invalid/i);
 
-        // Sanitized logging must redact API keys and Bearer tokens
-        const serializedLog = JSON.stringify(loggedEntries[1]);
-        assert.ok(!serializedLog.includes("AIzaFakeSecretKey1234567890"));
-        assert.ok(!serializedLog.includes("secret-token-xyz"));
-        assert.ok(serializedLog.includes("<redacted>"));
+        // Sanitized single-line JSON log format & allowed keys check
+        assert.equal(loggedEntries[1].length, 1);
+        const logLine = loggedEntries[1][0];
+        assert.equal(typeof logLine, "string");
+        assert.ok(!logLine.includes("\n"));
+        assert.ok(!logLine.includes("\r"));
+        assert.ok(logLine.startsWith("[gemini] provider error "));
+        const parsedLog = JSON.parse(
+          logLine.slice("[gemini] provider error ".length)
+        );
+        assert.deepEqual(Object.keys(parsedLog).sort(), [
+          "message",
+          "model",
+          "name",
+          "status",
+        ]);
+        assert.equal(parsedLog.status, 401);
+        assert.equal(parsedLog.model, env.geminiModel);
+        assert.equal(parsedLog.name, "Error");
+        assert.ok(!logLine.includes("AIzaFakeSecretKey1234567890"));
+        assert.ok(!logLine.includes("secret-token-xyz"));
+        assert.ok(!logLine.includes("jwt-secret-123"));
+        assert.ok(!logLine.includes("user@example.com"));
+        assert.ok(logLine.includes("<redacted>"));
 
         // 404 model not found maps accurately
         const notFound = Object.assign(

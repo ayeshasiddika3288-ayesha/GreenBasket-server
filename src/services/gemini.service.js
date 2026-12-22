@@ -57,7 +57,12 @@ const sanitizeProviderLogMessage = (rawMessage = "") =>
     .replace(/([?&]key=)[^&\s"']+/gi, "$1<redacted>")
     .replace(/AIza[0-9A-Za-z_-]{10,}/g, "<redacted-api-key>")
     .replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi, "$1<redacted>")
-    .replace(/(api[_-]?key\s*[:=]\s*["']?)[^\s"',;]+/gi, "$1<redacted>")
+    .replace(/((?:cookie|set-cookie)\s*:\s*)[^\r\n]+/gi, "$1<redacted>")
+    .replace(
+      /((?:x-goog-api-key|api[_-]?key|gb_access_token|cookie|token|password)\s*[:=]\s*["']?)[^\s"',;]+/gi,
+      "$1<redacted>"
+    )
+    .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, "<redacted-email>")
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, 400);
@@ -69,12 +74,14 @@ export const mapProviderError = (error) => {
   const msg = String(error?.message || "");
   const lowerMsg = msg.toLowerCase();
 
-  console.error("[gemini] provider error", {
-    model: env.geminiModel,
+  const logPayload = {
+    model: String(env.geminiModel || "unknown"),
     status: status ?? "unknown",
-    name: error?.name || "Error",
+    name: String(error?.name || "Error").slice(0, 80),
     message: sanitizeProviderLogMessage(msg) || "No error message provided",
-  });
+  };
+
+  console.error(`[gemini] provider error ${JSON.stringify(logPayload)}`);
 
   if (
     error?.name === "AbortError" ||
