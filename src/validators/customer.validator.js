@@ -36,6 +36,10 @@ export const checkoutSchema = z
       .trim()
       .min(8, "Please provide a complete delivery address")
       .max(400, "Delivery address cannot exceed 400 characters"),
+    postcode: z
+      .string({ required_error: "Postcode is required" })
+      .trim()
+      .regex(/^[A-Za-z0-9\s-]{3,12}$/, "Please provide a valid postcode (e.g. 1205)"),
     deliveryNotes: z
       .string()
       .trim()

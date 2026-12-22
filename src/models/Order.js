@@ -77,6 +77,7 @@ const orderSchema = new mongoose.Schema(
       recipientName: { type: String, required: true, trim: true },
       contactNumber: { type: String, required: true, trim: true },
       deliveryAddress: { type: String, required: true, trim: true },
+      postcode: { type: String, default: "", trim: true },
       deliveryNotes: { type: String, default: "", trim: true },
     },
     subtotal: { type: Number, required: true, min: 0 },

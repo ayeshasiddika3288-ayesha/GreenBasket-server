@@ -16,6 +16,7 @@ import {
   listCustomerPayments,
   selectCodPayment,
 } from "../src/services/payment.service.js";
+import { sslcommerzGateway } from "../src/services/sslcommerz.service.js";
 import { signAccessToken } from "../src/utils/jwt.js";
 import { checkoutGroupBodySchema } from "../src/validators/payment.validator.js";
 
@@ -295,6 +296,93 @@ describe("GreenBasket Step 7 — Payment Integration (SSLCommerz + COD)", () => 
         Order.updateMany = origOrderUpdateMany;
         Payment.findOne = origPayFindOne;
         Payment.create = origPayCreate;
+      }
+    });
+
+    it("submits customer postcode and IPN URL to SSLCommerz, and uses fallback only for legacy orders missing postcode", async () => {
+      const origFetch = global.fetch;
+      const origStoreId = env.sslcommerzStoreId;
+      const origStorePassword = env.sslcommerzStorePassword;
+      const origServerUrl = env.serverUrl;
+      const origIpnUrl = env.sslcommerzIpnUrl;
+
+      const capturedBodies = [];
+      global.fetch = async (_url, options) => {
+        capturedBodies.push(new URLSearchParams(options.body));
+        return new Response(
+          JSON.stringify({
+            status: "SUCCESS",
+            GatewayPageURL: "https://sandbox.sslcommerz.com/gw/test-session",
+            sessionkey: "SESS-POSTCODE",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      };
+
+      env.sslcommerzStoreId = "test-store";
+      env.sslcommerzStorePassword = "test-password";
+      env.serverUrl = "https://greenbasket-server-vhxb.onrender.com";
+      env.sslcommerzIpnUrl = "";
+
+      try {
+        const res = await sslcommerzGateway.initiateSession({
+          transactionId: "GB-SSL-POSTCODE-1",
+          amount: 440,
+          currency: "BDT",
+          checkoutGroupId: "CHK-POSTCODE-1",
+          customer: {
+            _id: new mongoose.Types.ObjectId(),
+            name: "Nadia Karim",
+            email: "nadia@example.com",
+          },
+          deliveryInfo: {
+            recipientName: "Nadia Karim",
+            contactNumber: "+8801700000000",
+            deliveryAddress: "House 12, Road 4, Dhanmondi, Dhaka",
+            postcode: " 1205 ",
+          },
+          productNames: "Fresh Apples",
+        });
+
+        assert.equal(
+          res.gatewayPageURL,
+          "https://sandbox.sslcommerz.com/gw/test-session"
+        );
+        assert.equal(capturedBodies[0].get("ship_postcode"), "1205");
+        assert.equal(capturedBodies[0].get("cus_postcode"), "1205");
+        assert.equal(
+          capturedBodies[0].get("ipn_url"),
+          "https://greenbasket-server-vhxb.onrender.com/api/payments/sslcommerz/ipn"
+        );
+
+        const legacyDeliveryInfo = {
+          recipientName: "Legacy Customer",
+          contactNumber: "+8801711111111",
+          deliveryAddress: "House 1, Legacy Road, Dhaka",
+        };
+        await sslcommerzGateway.initiateSession({
+          transactionId: "GB-SSL-LEGACY-1",
+          amount: 200,
+          currency: "BDT",
+          checkoutGroupId: "CHK-LEGACY-1",
+          customer: {
+            _id: new mongoose.Types.ObjectId(),
+            name: "Legacy Customer",
+            email: "legacy@example.com",
+          },
+          deliveryInfo: legacyDeliveryInfo,
+          productNames: "Bananas",
+        });
+
+        assert.equal(capturedBodies[1].get("ship_postcode"), "1000");
+        assert.equal(capturedBodies[1].get("cus_postcode"), "1000");
+        assert.equal("postcode" in legacyDeliveryInfo, false);
+      } finally {
+        global.fetch = origFetch;
+        env.sslcommerzStoreId = origStoreId;
+        env.sslcommerzStorePassword = origStorePassword;
+        env.serverUrl = origServerUrl;
+        env.sslcommerzIpnUrl = origIpnUrl;
       }
     });
   });

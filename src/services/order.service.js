@@ -323,7 +323,7 @@ const decrementProductStockAtomically = async (
  */
 export const checkoutCustomerCart = async (
   customerId,
-  { recipientName, contactNumber, deliveryAddress, deliveryNotes = "", idempotencyKey }
+  { recipientName, contactNumber, deliveryAddress, postcode, deliveryNotes = "", idempotencyKey }
 ) => {
   if (idempotencyKey) {
     const existingOrders = await Order.find({
@@ -348,6 +348,7 @@ export const checkoutCustomerCart = async (
     recipientName,
     contactNumber,
     deliveryAddress,
+    postcode,
     deliveryNotes,
   };
 

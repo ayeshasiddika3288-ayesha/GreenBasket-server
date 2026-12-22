@@ -28,7 +28,10 @@ import {
 } from "../src/services/order.service.js";
 import { signAccessToken } from "../src/utils/jwt.js";
 import { addCartItemSchema } from "../src/validators/cart.validator.js";
-import { updateCustomerProfileSchema } from "../src/validators/customer.validator.js";
+import {
+  checkoutSchema,
+  updateCustomerProfileSchema,
+} from "../src/validators/customer.validator.js";
 import { updateManagerOrderStatusSchema } from "../src/validators/manager.validator.js";
 
 const createChain = (result) => ({
@@ -402,6 +405,7 @@ describe("GreenBasket Step 6 — Customer Dashboard, Persistent Cart & Multi-Sto
           recipientName: "Nadia Karim",
           contactNumber: "+8801700000000",
           deliveryAddress: "House 12, Road 4, Dhanmondi, Dhaka",
+          postcode: "1205",
           deliveryNotes: "Ring bell",
           idempotencyKey: "chk-unique-key-1234",
         });
@@ -411,6 +415,8 @@ describe("GreenBasket Step 6 — Customer Dashboard, Persistent Cart & Multi-Sto
           res.orders[0].checkoutGroupId,
           res.orders[1].checkoutGroupId
         );
+        assert.equal(res.orders[0].deliveryInfo.postcode, "1205");
+        assert.equal(res.orders[1].deliveryInfo.postcode, "1205");
         assert.notEqual(res.orders[0].orderNumber, res.orders[1].orderNumber);
         assert.equal(res.orders[0].orderStatus, "pending");
         assert.equal(res.orders[0].paymentStatus, "unpaid");
@@ -424,6 +430,7 @@ describe("GreenBasket Step 6 — Customer Dashboard, Persistent Cart & Multi-Sto
           recipientName: "Nadia Karim",
           contactNumber: "+8801700000000",
           deliveryAddress: "House 12, Road 4, Dhanmondi, Dhaka",
+          postcode: "1205",
           idempotencyKey: "chk-unique-key-1234",
         });
         assert.equal(replay.duplicatePrevented, true);
@@ -507,6 +514,7 @@ describe("GreenBasket Step 6 — Customer Dashboard, Persistent Cart & Multi-Sto
             recipientName: "Nadia",
             contactNumber: "+8801700000000",
             deliveryAddress: "House 12, Road 4, Dhaka",
+            postcode: "1205",
           })
         );
         // Stock restored to 5 and cart NOT cleared
@@ -521,6 +529,32 @@ describe("GreenBasket Step 6 — Customer Dashboard, Persistent Cart & Multi-Sto
         Order.insertMany = origOrderInsertMany;
         mongoose.startSession = origStartSession;
       }
+    });
+
+    it("requires and validates postcode in checkoutSchema for all new checkouts", () => {
+      const missing = checkoutSchema.safeParse({
+        recipientName: "Nadia Karim",
+        contactNumber: "+8801700000000",
+        deliveryAddress: "House 12, Road 4, Dhanmondi, Dhaka",
+      });
+      assert.equal(missing.success, false);
+
+      const invalid = checkoutSchema.safeParse({
+        recipientName: "Nadia Karim",
+        contactNumber: "+8801700000000",
+        deliveryAddress: "House 12, Road 4, Dhanmondi, Dhaka",
+        postcode: "12",
+      });
+      assert.equal(invalid.success, false);
+
+      const valid = checkoutSchema.safeParse({
+        recipientName: "Nadia Karim",
+        contactNumber: "+8801700000000",
+        deliveryAddress: "House 12, Road 4, Dhanmondi, Dhaka",
+        postcode: " 1205 ",
+      });
+      assert.equal(valid.success, true);
+      assert.equal(valid.data.postcode, "1205");
     });
   });
 

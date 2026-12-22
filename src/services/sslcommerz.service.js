@@ -51,6 +51,11 @@ export const sslcommerzGateway = {
     }
 
     const urls = getCallbackUrls();
+    const trimmedPostcode = deliveryInfo?.postcode?.trim();
+    // Legacy unpaid orders created before postcode was persisted lack deliveryInfo.postcode;
+    // keep saved DB records untouched while satisfying SSLCommerz Courier ship_postcode.
+    const sessionPostcode = trimmedPostcode || "1000";
+
     const formBody = new URLSearchParams({
       store_id: env.sslcommerzStoreId,
       store_passwd: env.sslcommerzStorePassword,
@@ -69,11 +74,13 @@ export const sslcommerzGateway = {
       cus_email: customer.email || "customer@greenbasket.local",
       cus_add1: deliveryInfo?.deliveryAddress || "Dhaka",
       cus_city: "Dhaka",
+      cus_postcode: sessionPostcode,
       cus_country: "Bangladesh",
       cus_phone: deliveryInfo?.contactNumber || "01700000000",
       ship_name: deliveryInfo?.recipientName || customer.name || "Customer",
       ship_add1: deliveryInfo?.deliveryAddress || "Dhaka",
       ship_city: "Dhaka",
+      ship_postcode: sessionPostcode,
       ship_country: "Bangladesh",
       value_a: checkoutGroupId,
       value_b: customer._id?.toString?.() || String(customer.id),
